@@ -33,6 +33,7 @@ class Base(DeclarativeBase):
 class MessageStatus(StrEnum):
     QUEUED = "queued"
     SENDING = "sending"
+    UNCERTAIN = "uncertain"
     SENT = "sent"
     DEADLETTER = "deadletter"
 
@@ -94,6 +95,24 @@ class DeliveryAttempt(Base):
     error: Mapped[str | None] = mapped_column(Text)
 
     message: Mapped[Message] = relationship(back_populates="attempts_log")
+    handoff: Mapped[Handoff | None] = relationship(lazy="joined", passive_deletes="all")
+
+
+class Handoff(Base):
+    __tablename__ = "handoffs"
+    attempt_id: Mapped[int] = mapped_column(
+        ForeignKey("delivery_attempts.id", ondelete="CASCADE"), primary_key=True
+    )
+    transport: Mapped[str] = mapped_column(String(16))
+    token: Mapped[str] = mapped_column(String(36), unique=True)
+    http_status: Mapped[int | None] = mapped_column(Integer)
+    remote_id: Mapped[str | None] = mapped_column(String(255))
+
+
+class ProviderCooldown(Base):
+    __tablename__ = "provider_cooldowns"
+    provider: Mapped[str] = mapped_column(String(64), primary_key=True)
+    until: Mapped[datetime] = mapped_column(DateTime)
 
 
 class SendLogEntry(Base):
@@ -152,6 +171,29 @@ class Account(Base):
     last_used_at: Mapped[datetime | None] = mapped_column(DateTime)
 
 
+class ApplicationProfile(Base):
+    __tablename__ = "application_profiles"
+
+    account_id: Mapped[int] = mapped_column(
+        ForeignKey("accounts.id", ondelete="CASCADE"), primary_key=True
+    )
+    options: Mapped[dict] = mapped_column(JSON, default=dict)
+    priority: Mapped[int] = mapped_column(Integer, default=100)
+    period: Mapped[str] = mapped_column(String(16), default="")
+    minute_count: Mapped[int] = mapped_column(Integer, default=0)
+    day_count: Mapped[int] = mapped_column(Integer, default=0)
+    month_count: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class SubmissionPolicy(Base):
+    __tablename__ = "submission_policies"
+    message_id: Mapped[int] = mapped_column(
+        ForeignKey("messages.id", ondelete="CASCADE"), primary_key=True
+    )
+    priority: Mapped[int] = mapped_column(Integer)
+    providers: Mapped[list[str]] = mapped_column(JSON)
+
+
 class DashboardUser(Base):
     """A login for the web dashboard."""
 
@@ -162,6 +204,18 @@ class DashboardUser(Base):
     password_hash: Mapped[str] = mapped_column(String(255))
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+class ManagedProvider(Base):
+    __tablename__ = "managed_providers"
+    name: Mapped[str] = mapped_column(String(64), primary_key=True)
+    encrypted_config: Mapped[str] = mapped_column(Text)
+
+
+class Preference(Base):
+    __tablename__ = "preferences"
+    key: Mapped[str] = mapped_column(String(255), primary_key=True)
+    value: Mapped[dict] = mapped_column(JSON)
 
 
 class ProviderOverride(Base):

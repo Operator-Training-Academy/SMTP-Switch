@@ -29,11 +29,11 @@ RUN --mount=type=cache,target=/root/.cache/pip \
 # ---------------------------------------------------------------------------
 # runtime: only the venv + the files alembic needs, running as a non-root user
 # ---------------------------------------------------------------------------
-FROM python:${PYTHON_VERSION}@${PYTHON_DIGEST} AS runtime
+FROM python:${PYTHON_VERSION}@${PYTHON_DIGEST} AS service
 
 LABEL org.opencontainers.image.title="smtp-switch" \
       org.opencontainers.image.description="SMTP switch fronting multiple email providers with health- and rate-aware routing" \
-      org.opencontainers.image.source="https://github.com/saderi/SMTP-Switch" \
+      org.opencontainers.image.source="https://github.com/Operator-Training-Academy/SMTP-Switch" \
       org.opencontainers.image.licenses="MIT"
 
 ENV PYTHONUNBUFFERED=1 \
@@ -71,3 +71,11 @@ ENV SMTP_SWITCH_CONFIG=/data/config.yaml \
     SMTP_SWITCH_WEB__HOST=0.0.0.0
 
 ENTRYPOINT ["smtp-switch"]
+
+FROM service AS demo
+COPY tests/__init__.py tests/fakeprovider.py tests/local_demo.py ./tests/
+HEALTHCHECK --interval=15s --timeout=5s --start-period=5s --retries=3 \
+    CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:18080/healthz', timeout=3)"]
+ENTRYPOINT ["python", "-m", "tests.local_demo"]
+
+FROM service AS runtime

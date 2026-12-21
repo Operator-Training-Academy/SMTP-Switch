@@ -1,32 +1,124 @@
-{% extends "base.html" %}
+{% extends 'base.html' %}
 {% block content %}
-<form class="card" onsubmit="return createAccount(event)">
-  <h2>Add sending account</h2>
-  <label>Username <input name="username" required></label>
-  <label>Password <input name="password" type="text" minlength="8" required></label>
-  <label>Description <input name="description"></label>
-  <button type="submit">Create</button>
-</form>
-
-<table class="grid">
-  <thead><tr><th>Username</th><th>Description</th><th>Enabled</th><th>Created</th><th>Last used</th><th></th></tr></thead>
-  <tbody>
-  {% for a in accounts %}
-    <tr>
-      <td>{{ a.username }}</td>
-      <td>{{ a.description or '' }}</td>
-      <td>{{ 'yes' if a.enabled else 'no' }}</td>
-      <td><small>{{ a.created_at.strftime('%Y-%m-%d') }}</small></td>
-      <td><small>{{ a.last_used_at.strftime('%Y-%m-%d %H:%M') if a.last_used_at else '-' }}</small></td>
-      <td class="row-actions">
-        <button class="link" onclick="acctToggle({{ a.id }})">{{ 'disable' if a.enabled else 'enable' }}</button>
-        <button class="link" onclick="acctPassword({{ a.id }})">reset pw</button>
-        <button class="link danger" onclick="acctDelete({{ a.id }})">delete</button>
-      </td>
-    </tr>
-  {% else %}
-    <tr><td colspan="6"><em>no accounts — internal services cannot authenticate yet</em></td></tr>
-  {% endfor %}
-  </tbody>
-</table>
+<section class="card endpoint">
+  <header><h2>Outgoing mail settings for your applications</h2>
+    <button class="btn primary" onclick="editApp()">+ Add application</button>
+  </header>
+  <p>Default connection for {{ {'docker':'Docker applications','lan':'network clients','host':'the local host'}[connection.default] }}. Choose each application’s location for its setup guide. All applications share the provider pool by default.</p>
+  <div class="connection">
+    <div><small>SMTP server</small><strong>{{ connection.host }}</strong></div>
+    <div><small>Port</small><strong>{{ connection.port }}</strong></div>
+    <div><small>Security</small><strong>{{ 'STARTTLS' if connection.tls else 'None (plaintext)' }}</strong></div>
+    <div><small>Authentication</small><strong>{{ 'Required' if connection.auth else 'Optional' }} · LOGIN / PLAIN</strong></div>
+  </div>
+  {% if not running %}<p class="error">SMTP listener is stopped. Start ingress before connecting.</p>{% endif %}
+  {% if loopback or connection.host == '127.0.0.1' %}
+  <p>Use this address only from the same host and network namespace. A separate container or remote server needs a reachable SMTP listener and an allowed source IP.</p>
+  {% endif %}
+  {% if not connection.tls %}<small>Use plaintext only for local testing. Configure ingress STARTTLS before sending credentials over a network.</small>{% endif %}
+  <p><a href="/settings">Connection settings →</a></p>
+</section>
+<div class="app-grid">
+{% for a in accounts %}
+  <section class="card app-card" id="app-{{ a.id }}">
+    <header><h2>{{ a.options.name or a.username }}</h2>
+      <span class="pill {{ 'ok' if a.status == 'Active' else 'off' if not a.enabled else 'warn' }}">{{ a.status }}</span>
+    </header>
+    <small>{{ a.options.kind }} · {{ a.options.providers|join(', ') or 'Shared provider pool' }}</small>
+    {% if a.description %}<p>{{ a.description }}</p>{% endif %}
+    <p>SMTP username: <code>{{ a.username }}</code> <button class="link" onclick="copySetting(this, this.previousElementSibling.textContent)">Copy</button></p>
+    {% if a.options.sender %}<p>Sender: {{ a.options.sender }}</p>{% endif %}
+    {% for k,label in [('per_day','Today'),('per_month','This month'),('per_minute','This minute')] %}
+      {% set limit = a.options[k] %}
+      {% if limit or k != 'per_minute' %}
+      <div class="quota">
+        <div class="quota-label"><span>{{ label }} · submissions</span><strong>{{ '{:,}'.format(a.counts[k]) }}{% if limit %} / {{ '{:,}'.format(limit) }}{% endif %}</strong></div>
+        {% if limit %}<div class="bar"><span style="width: {{ [100, 100*a.counts[k]/limit]|min }}%"></span></div>{% endif %}
+      </div>
+      {% endif %}
+    {% endfor %}
+    <small>Last authenticated: {{ a.last_used_at.strftime('%d %b %Y, %H:%M UTC') if a.last_used_at else 'Never' }}</small>
+    <div class="actions">
+      <button class="btn primary" onclick="showGuide(accountById({{ a.id }}))">Setup guide</button>
+      <button class="btn" onclick="editApp({{ a.id }})">Edit</button>
+      <button class="btn" onclick="editApp({{ a.id }}, true)">Reset password</button>
+      <button class="btn" onclick="acctToggle({{ a.id }})">{{ 'Disable' if a.enabled else 'Enable' }}</button>
+      <button class="btn danger" onclick="acctDelete({{ a.id }})">Delete</button>
+    </div>
+    <p><a href="/messages?application={{ a.username|urlencode }}">View messages →</a></p>
+  </section>
+{% else %}
+  <p>Start with <strong>Add application</strong>. Select your service to get a setup guide with its exact SMTP fields.</p>
+{% endfor %}
+</div>
+<dialog id="application-editor" aria-labelledby="application-heading">
+  <form class="editor" autocomplete="off">
+    <header><h2 id="application-heading"></h2><button class="link" type="button" onclick="this.closest('dialog').close()">Cancel</button></header>
+    <fieldset id="app-profile">
+      <div class="fields">
+        <label>Application name<input name="display" maxlength="120" required placeholder="Moodle Production"></label>
+        <label>Application type<select name="kind"></select></label>
+      </div>
+      <label>SMTP username<input name="username" maxlength="255" required></label>
+      <label>Where does this application run?
+        <select name="location">
+          <option value="auto">Use default connection</option>
+          <option value="docker">Same Docker network</option>
+          <option value="host">Same host, outside Docker</option>
+          <option value="lan">Another server on the LAN</option>
+          <option value="remote">Remote server</option>
+          <option value="custom">Custom connection</option>
+        </select>
+      </label>
+      <div id="custom-endpoint" hidden>
+        <div class="fields">
+          <label>SMTP hostname<input name="custom_host" placeholder="smtp.example.com" required></label>
+          <label>SMTP port<input name="custom_port" type="number" min="1" max="65535" required></label>
+        </div>
+      </div>
+      <p id="endpoint-preview" aria-live="polite"></p>
+      <small id="endpoint-warning"></small>
+    </fieldset>
+    <fieldset id="app-secret">
+      <label>SMTP password<input type="password" name="password" autocomplete="new-password" minlength="8" required></label>
+      <div class="actions"><button class="link" type="button" id="generate">Generate another</button><button type="button" class="link" id="reveal">Show</button></div>
+      <p><small>Save this password in your application. Only its hash is stored.</small></p>
+    </fieldset>
+    <fieldset id="app-options">
+      <label>Sender email for setup guide (optional)<input type="email" name="sender" placeholder="noreply@example.com"></label>
+      <small>Use a sender verified by all eligible providers. This field does not rewrite mail.</small>
+      <label>Description<input name="description" maxlength="512"></label>
+      <label><input type="checkbox" name="enabled" checked> Enable SMTP access</label>
+      <details><summary>Advanced settings</summary>
+        <p>Blank limits are unlimited. UTC calendar limits count accepted messages. The submitting application must retry temporary quota errors.</p>
+        <div class="fields">
+          <label>Daily limit<input type="number" min="1" name="per_day"></label>
+          <label>Monthly limit<input type="number" min="1" name="per_month"></label>
+          <label>Per minute<input type="number" min="1" name="per_minute"></label>
+          <label>Queue priority (lower first)<input type="number" name="priority" min="1" max="1000" required value="100"></label>
+        </div>
+        <small>Optional lists are comma separated. Blank means no additional restriction.</small>
+        <label>Allowed envelope sender domains<input name="sender_domains" placeholder="example.com"></label>
+        <label>Allowed source IPs or CIDRs<input name="allowed_ips" placeholder="192.168.1.50"></label>
+        <label>Restrict to provider IDs<input name="providers" placeholder="Shared provider pool"></label>
+        <small>Available IDs: {{ provider_ids|join(', ') or 'No providers yet' }}. Priority and routing changes apply to new submissions.</small>
+      </details>
+    </fieldset>
+    <footer><div class="error" role="alert"></div><div class="actions"><button class="btn primary" type="submit"></button></div></footer>
+  </form>
+</dialog>
+<dialog id="setup-guide" aria-labelledby="guide-title">
+  <section class="editor">
+    <header><h2 id="guide-title"></h2></header>
+    <p id="guide-path"></p>
+    <p class="error" id="guide-warning"></p>
+    <div id="guide-values"></div>
+    <p id="password-note"></p>
+    <p>Send a test email from the application, then check <a href="/messages" target="_blank" rel="noopener">Messages</a>.</p>
+    <footer><div class="actions"><button class="btn" id="copy-guide">Copy all settings</button><button class="btn primary" onclick="this.closest('dialog').close()">Done</button></div></footer>
+  </section>
+</dialog>
+<script type="application/json" id="account-data">{{ editor_data | tojson }}</script>
+<script type="application/json" id="connection-data">{{ connection | tojson }}</script>
+<script defer src="/static/applications.js"></script>
 {% endblock %}

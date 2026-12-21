@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import ssl
 import uuid
 from collections.abc import Callable
+from datetime import UTC, datetime
 from email.parser import BytesHeaderParser
 from email.utils import parseaddr
 from pathlib import Path
@@ -15,10 +15,12 @@ from aiosmtpd.controller import UnthreadedController
 from aiosmtpd.smtp import SMTP as SMTPServer
 from aiosmtpd.smtp import Envelope, Session
 
+from smtp_switch.applications import SubmissionRejected, record_submission
 from smtp_switch.config import Settings
 from smtp_switch.db.models import Message, MessageStatus
 from smtp_switch.db.session import session_scope
 from smtp_switch.ingress.auth import AccountStore, peer_allowed
+from smtp_switch.ingress.certificates import Certificate
 from smtp_switch.logging_setup import get_logger
 from smtp_switch.metrics import MESSAGES_RECEIVED
 from smtp_switch.util import utcnow
@@ -62,12 +64,11 @@ class SwitchHandler:
     ) -> None:
         self.settings = settings
         self.spool = spool
-        self._allowed_networks = settings.ingress.allowed_networks
         self._on_enqueue = on_enqueue
 
     # --- connection gating ---------------------------------------------------
     def _reject_peer(self, session: Session) -> str | None:
-        if peer_allowed(session.peer, self._allowed_networks):
+        if peer_allowed(session.peer, self.settings.ingress.allowed_networks):
             return None
         log.warning("peer_rejected", peer=session.peer[0] if session.peer else None)
         return "550 5.7.1 Access denied"
@@ -148,6 +149,11 @@ class SwitchHandler:
                 db.add(row)
                 await db.flush()
                 message_pk = row.id
+                if account:
+                    await record_submission(db, account, now, session.peer, row)
+        except SubmissionRejected as exc:
+            self.spool.delete(spool_path)
+            return str(exc)
         except Exception as exc:
             self.spool.delete(spool_path)
             log.error("enqueue_failed", error=str(exc))
@@ -196,15 +202,6 @@ class _GatedController(UnthreadedController):
             await self.finalize()
 
 
-def _build_tls_context(settings: Settings) -> ssl.SSLContext | None:
-    tls = settings.ingress.tls
-    if not tls.enabled:
-        return None
-    ctx = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
-    ctx.load_cert_chain(certfile=str(tls.cert_file), keyfile=str(tls.key_file))
-    return ctx
-
-
 class IngressServer:
     """Owns the aiosmtpd controller and the account cache refresh loop."""
 
@@ -217,6 +214,9 @@ class IngressServer:
         self.handler = SwitchHandler(settings, self.spool, on_enqueue=on_enqueue)
         self._controller: _GatedController | None = None
         self._refresh_task: asyncio.Task | None = None
+        self.certificate: Certificate | None = None
+        self._cert_task: asyncio.Task | None = None
+        self._reload_lock = asyncio.Lock()
 
     @property
     def port(self) -> int:
@@ -230,8 +230,9 @@ class IngressServer:
         self.settings.dispatch.spool_dir.mkdir(parents=True, exist_ok=True)
         await self.accounts.refresh()
 
-        tls_context = _build_tls_context(self.settings)
         ing = self.settings.ingress
+        self.certificate = Certificate(ing) if ing.tls.enabled else None
+        tls_context = self.certificate.context if self.certificate else None
         smtp_kwargs = {
             "data_size_limit": ing.max_message_bytes,
             "enable_SMTPUTF8": True,
@@ -250,12 +251,41 @@ class IngressServer:
         )
         await self._controller.start_async()
         self._refresh_task = asyncio.create_task(self._refresh_loop())
+        if self.certificate and ing.tls.check_interval:
+            self._cert_task = asyncio.create_task(self._monitor_certificate())
         log.info(
             "ingress_started",
             host=ing.host, port=ing.port,
             tls=bool(tls_context), auth_required=ing.require_auth,
             allowed_ips=ing.allowed_ips,
         )
+
+    async def reload_certificate(self) -> bool:
+        async with self._reload_lock:
+            old = self.certificate
+            if not old or not self._controller:
+                return False
+            try:
+                candidate = await asyncio.to_thread(Certificate, self.settings.ingress)
+            except (OSError, ValueError) as exc:
+                old.error = True
+                old.checked = datetime.now(UTC)
+                log.warning("smtp_certificate_reload_failed", reason=str(exc))
+                return False
+            if candidate.pem != old.pem:
+                # The controller factory reads these kwargs for each new TCP connection.
+                self._controller.SMTP_kwargs["tls_context"] = candidate.context
+                self.certificate = candidate
+                log.info("smtp_certificate_reloaded")
+            else:
+                old.error = False
+                old.checked = candidate.checked
+            return True
+
+    async def _monitor_certificate(self) -> None:
+        while True:
+            await asyncio.sleep(self.settings.ingress.tls.check_interval)
+            await self.reload_certificate()
 
     async def _refresh_loop(self) -> None:
         while True:
@@ -268,6 +298,10 @@ class IngressServer:
                 log.warning("account_refresh_failed", error=str(exc))
 
     async def stop(self) -> None:
+        if self._cert_task:
+            self._cert_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self._cert_task
         if self._refresh_task:
             self._refresh_task.cancel()
             with contextlib.suppress(asyncio.CancelledError):

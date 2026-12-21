@@ -17,11 +17,11 @@ async function doLogin(ev) {
   const err = document.getElementById("err");
   err.hidden = true;
   try {
-    await api("/login", {
+    await api(f.token ? "/setup" : "/login", {
       method: "POST",
-      body: JSON.stringify({ username: f.username.value, password: f.password.value }),
+      body: JSON.stringify(Object.fromEntries(new FormData(f))),
     });
-    location.href = "/";
+    location.href = f.token ? "/settings" : "/";
   } catch (e) {
     err.textContent = e.message;
     err.hidden = false;
@@ -49,24 +49,21 @@ async function providerAction(name, action) {
   try { await api(`/providers/${name}/${action}`, { method: "POST" }); reloadSoon(); }
   catch (e) { alert(e.message); }
 }
-async function createAccount(ev) {
-  ev.preventDefault();
-  const f = ev.target;
-  try {
-    await api("/accounts", {
-      method: "POST",
-      body: JSON.stringify({
-        username: f.username.value,
-        password: f.password.value,
-        description: f.description.value || null,
-      }),
-    });
-    reloadSoon();
-  } catch (e) { alert(e.message); }
-  return false;
-}
 async function acctToggle(id) {
   try { await api(`/accounts/${id}/toggle`, { method: "POST" }); reloadSoon(); }
+  catch (e) { alert(e.message); }
+}
+document.querySelector('#add-admin')?.addEventListener('submit', async ev => {
+  ev.preventDefault();
+  try {
+    await api('/administrators', {
+      method:'POST', body:JSON.stringify(Object.fromEntries(new FormData(ev.target)))
+    });
+    location.reload();
+  } catch (e) { alert(e.message); }
+});
+async function toggleAdmin(id) {
+  try { await api(`/administrators/${id}/toggle`, {method:'POST'}); location.reload(); }
   catch (e) { alert(e.message); }
 }
 async function acctDelete(id) {
@@ -74,13 +71,26 @@ async function acctDelete(id) {
   try { await api(`/accounts/${id}`, { method: "DELETE" }); reloadSoon(); }
   catch (e) { alert(e.message); }
 }
-async function acctPassword(id) {
-  const pw = prompt("New password (min 8 chars):");
-  if (!pw) return;
+
+document.querySelector('#settings-form')?.addEventListener('submit', async ev => {
+  ev.preventDefault();
+  const body = {retry:{}, breaker:{}};
+  const status = ev.target.querySelector('[role=status]');
+  for (const [key, val] of new FormData(ev.target)) {
+    const [section, field] = key.split('.');
+    if (field) body[section][field] = Number(val);
+    else if (key === 'allowed_ips') body[key] = val.split(',').map(ip => ip.trim());
+    else if (['public_host', 'guide_docker_host'].includes(key)) body[key] = val.trim();
+    else if (key === 'guide_port') body[key] = val ? Number(val) : null;
+    else body[key] = Number(val);
+  }
   try {
-    await api(`/accounts/${id}/password`, {
-      method: "POST", body: JSON.stringify({ password: pw }),
-    });
-    alert("Password updated.");
-  } catch (e) { alert(e.message); }
+    await api('/settings', {method:'PUT',body:JSON.stringify(body)});
+    status.textContent = 'Settings saved and applied.';
+  } catch (e) { status.textContent = e.message; }
+});
+
+async function reloadCertificate() {
+  try { await api('/certificate/reload', {method:'POST'}); location.reload(); }
+  catch (e) { alert(e.message); }
 }

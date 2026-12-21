@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 import random
-from datetime import UTC, datetime
+from calendar import monthrange
+from datetime import UTC, datetime, timedelta
+from typing import Literal
+
+ResetDay = int | Literal["last"]
 
 
 def utcnow() -> datetime:
@@ -34,17 +38,23 @@ def backoff_delay(
     return max(0.0, capped - spread + random.random() * 2 * spread)
 
 
-def month_period_key(now: datetime, reset_day: int) -> str:
-    """Return ``YYYY-MM`` for the monthly quota window containing ``now``.
+def monthly_window(now: datetime, reset_day: ResetDay) -> tuple[str, datetime]:
+    """Return the active billing month and its exclusive UTC end boundary."""
+    anchor = 31 if reset_day == "last" else reset_day
+    first = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
 
-    ``reset_day`` shifts the window boundary: if today is before ``reset_day``
-    the active window is still labelled by the previous month.
-    """
-    if now.day >= reset_day:
-        return f"{now.year:04d}-{now.month:02d}"
-    year = now.year if now.month > 1 else now.year - 1
-    month = now.month - 1 if now.month > 1 else 12
-    return f"{year:04d}-{month:02d}"
+    def boundary(month: datetime) -> datetime:
+        last = monthrange(month.year, month.month)[1]
+        return month.replace(day=min(anchor, last))
+
+    reset = boundary(first)
+    if now < reset:
+        return (first - timedelta(days=1)).strftime("%Y-%m"), reset
+    return first.strftime("%Y-%m"), boundary(first + timedelta(days=31))
+
+
+def month_period_key(now: datetime, reset_day: ResetDay) -> str:
+    return monthly_window(now, reset_day)[0]
 
 
 def day_period_key(now: datetime) -> str:

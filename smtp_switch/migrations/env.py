@@ -1,5 +1,4 @@
 import asyncio
-import os
 from logging.config import fileConfig
 
 from alembic import context
@@ -21,10 +20,9 @@ if config.config_file_name is not None:
 # The DB URL comes from smtp_switch's own config (YAML + env), not alembic.ini,
 # so there is a single source of truth. An explicit -x db_url=... still wins.
 _x = context.get_x_argument(as_dictionary=True)
-_db_url = _x.get("db_url") or os.environ.get("SMTP_SWITCH_DATABASE__URL")
-if not _db_url:
-    _db_url = load_settings().database.url
-config.set_main_option("sqlalchemy.url", _db_url)
+if "connection" not in config.attributes:
+    _db_url = _x.get("db_url") or load_settings().database.url
+    config.set_main_option("sqlalchemy.url", _db_url.replace("%", "%%"))
 
 target_metadata = Base.metadata
 
@@ -91,7 +89,10 @@ async def run_async_migrations() -> None:
 def run_migrations_online() -> None:
     """Run migrations in 'online' mode."""
 
-    asyncio.run(run_async_migrations())
+    if "connection" in config.attributes:
+        do_run_migrations(config.attributes["connection"])
+    else:
+        asyncio.run(run_async_migrations())
 
 
 if context.is_offline_mode():

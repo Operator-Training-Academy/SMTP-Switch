@@ -1,0 +1,15 @@
+services:
+  smtp-switch:
+    volumes:
+      - type: bind
+        source: ${SMTP_CERT_PATH:-./certs}
+        target: /certs
+        read_only: true
+        bind:
+          create_host_path: false
+    environment:
+      SMTP_SWITCH_INGRESS__TLS__CERT_FILE: /certs/${SMTP_TLS_CERT_FILE:-fullchain.pem}
+      SMTP_SWITCH_INGRESS__TLS__KEY_FILE: /certs/${SMTP_TLS_KEY_FILE:-privkey.pem}
+      SMTP_SWITCH_INGRESS__TLS__REQUIRE_STARTTLS: ${SMTP_TLS_REQUIRED:-true}
+      SMTP_SWITCH_INGRESS__TLS__CHECK_INTERVAL: ${SMTP_TLS_CHECK_INTERVAL:-3600}
+      SMTP_SWITCH_INGRESS__TLS__EXPIRY_WARNING: ${SMTP_TLS_EXPIRY_WARNING:-30}

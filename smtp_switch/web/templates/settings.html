@@ -1,0 +1,64 @@
+{% extends 'base.html' %}
+{% block content %}
+<section class="card">
+  <header><h2>Gateway setup</h2><span class="pill ok">Administrator signed in</span></header>
+  <ol>
+    <li>Review SMTP submission below. Port {{ settings.ingress.port }} · {{ 'Authentication required' if settings.ingress.require_auth else 'Authentication optional' }} · {{ 'STARTTLS available' if settings.ingress.tls.enabled else 'Plaintext' }}</li>
+    <li><a href="/providers">{{ 'Manage providers' if has_provider else 'Add and enable an SMTP provider' }}</a> and set its quotas.</li>
+    <li><a href="/applications">{{ 'Manage applications' if has_account else 'Add an application' }}</a> and copy its SMTP settings.</li>
+    <li>Send a test using the application’s setup guide and check <a href="/messages">Messages</a>.</li>
+  </ol>
+</section>
+<form class="card editor" id="settings-form">
+  {% set ing = settings.ingress %}
+  <header><h2>Network &amp; connectivity</h2><span class="pill {{ 'ok' if listening else 'off' }}">{{ 'Listening' if listening else 'Stopped' }}</span></header>
+  <p>SMTP listener: <code>{{ ing.host }}:{{ ing.port }}</code>{% if ing.public_port %} · Published on <code>{{ ing.published_address }}:{{ ing.public_port }}</code>{% endif %}</p>
+  <div class="fields">
+    <label>Docker hostname for guides<input name="guide_docker_host" placeholder="{{ ing.docker_host or 'smtp-switch' }}" value="{{ ing.guide_docker_host }}"></label>
+    <label>LAN / remote hostname<input name="public_host" placeholder="smtp.example.com" value="{{ ing.public_host }}"></label>
+    <label>LAN / remote port<input type="number" min="1" max="65535" name="guide_port" placeholder="{{ ing.public_port or ing.port }}" value="{{ ing.guide_port or '' }}"></label>
+  </div>
+  <small>These addresses are for setup guides only. Configure network aliases, port mappings and TLS in the deployment. The source allowlist below takes effect immediately.</small>
+  <label>Allowed source IPs or CIDRs, comma separated<input name="allowed_ips" required value="{{ settings.ingress.allowed_ips | join(', ') }}"></label>
+  <h3>Routing &amp; retries</h3>
+  <div class="fields">
+    {% set d = settings.dispatch %}
+    {% for k in ['failover_per_tick','no_capacity_backoff_seconds','sent_retention_hours','deadletter_retention_hours'] %}
+      <label>{{ k|replace('_',' ')|capitalize }}<input type="number" min="{{ 0 if 'retention' in k else 1 }}" required name="{{ k }}" value="{{ d[k] }}"></label>
+    {% endfor %}
+    {% for k,v in d.retry.model_dump().items() %}
+      <label>{{ k|replace('_',' ')|capitalize }}<input type="number" {% if k == 'jitter_ratio' %}min="0" max="1" step="any"{% else %}min="1"{% endif %} required name="retry.{{ k }}" value="{{ v }}"></label>
+    {% endfor %}
+  </div>
+  <small>Zero retention disables cleanup for that queue.</small>
+  <h3>Circuit breaker</h3>
+  <div class="fields">
+    {% for k,v in settings.circuit_breaker.model_dump().items() %}
+      <label>{{ k|replace('_',' ')|capitalize }}<input type="number" required min="1" name="breaker.{{ k }}" value="{{ v }}"></label>
+    {% endfor %}
+  </div>
+  <div class="actions"><button class="btn primary">Save settings</button><span role="status"></span></div>
+</form>
+{% include 'administrators.html' %}
+<section class="card" id="certificates">
+  <header><h2>SMTP security &amp; certificates</h2></header>
+  {% if certificate %}
+    <p>STARTTLS {{ 'required' if ing.tls.require_starttls else 'optional' }} · TLS 1.2 or newer · Mounted certificate</p>
+    <p>Issuer: {{ certificate.issuer }}</p>
+    <p class="{{ 'error' if certificate.warning }}">Expires {{ certificate.expires.strftime('%d %b %Y %H:%M UTC') }} · {{ certificate.days }} days remaining</p>
+    {% if certificate.mismatch %}<p class="error">Certificate does not cover: {{ certificate.mismatch|join(', ') }}</p>{% endif %}
+    {% if certificate.error %}<p class="error">Replacement rejected. Still serving the prior certificate.</p>{% endif %}
+    <small>Last checked {{ certificate.checked.strftime('%d %b %Y %H:%M UTC') }} · Loaded {{ certificate.loaded.strftime('%d %b %Y %H:%M UTC') }} · Automatic checks: {{ (ing.tls.check_interval|string ~ 's') if ing.tls.check_interval else 'off' }}</small>
+    <div class="actions"><button class="btn" onclick="reloadCertificate()">Validate &amp; reload</button></div>
+  {% else %}
+    <p>{{ 'STARTTLS is disabled. Credentials and messages travel in plaintext.' if not ing.tls.enabled else 'Listener stopped.' }}</p>
+  {% endif %}
+</section>
+<section class="card">
+  <header><h2>System information · SMTP-Switch {{ version }}</h2><span class="pill ok">Database connected</span></header>
+  <p>{{ database.engine }} · {{ database.size|filesizeformat(true) }} · Schema: {{ database.revision }}</p>
+  <small>{{ database.pool }}</small>
+  <p>Message spool: {{ spool_size|filesizeformat(true) }}{% if free is not none %} · {{ free|filesizeformat(true) }} free{% endif %}</p>
+  <p>SMTP listener: {{ 'Running' if listening else 'Stopped' }} · Dispatcher: {{ settings.dispatch.workers }} configured workers</p>
+</section>
+{% endblock %}

@@ -1,0 +1,88 @@
+<dialog id="provider-editor" aria-labelledby="editor-title">
+  <form id="provider-form" class="editor">
+    <header><h2 id="editor-title">Add provider</h2><button type="button" class="link" onclick="this.closest('dialog').close()">Cancel</button></header>
+    <section id="choose-provider">
+      <label>Provider name, URL or hostname
+        <input name="search" type="search" placeholder="Search or paste a URL…" autocomplete="off">
+      </label>
+      <div class="actions" id="presets"></div>
+      <div class="actions">
+        <button type="button" class="link" id="custom">Custom SMTP</button>
+        <button type="button" class="link" id="discover">Discover SMTP settings</button>
+      </div>
+      <small>Checks DNS, Thunderbird’s provider directory and the provider’s HTTPS configuration. Only the domain is shared.</small>
+      <div id="discovery-results" role="status"></div>
+    </section>
+    <p id="provider-hint"></p>
+    <div class="fields">
+      <label>Display name<input name="display_name" maxlength="100" required></label>
+      <label>Provider ID<input name="slug" required maxlength="64" pattern="[a-z0-9][a-z0-9_\-]*" placeholder="e.g. primary-mail"></label>
+      <label>Delivery method<select name="transport">
+        <option value="smtp">SMTP only</option><option value="api">REST API only</option>
+        <option value="api_smtp">API first, SMTP fallback</option>
+        <option value="smtp_api">SMTP first, API fallback</option>
+      </select></label>
+    </div>
+    <fieldset id="api-fields" hidden disabled>
+      <h3>REST API</h3>
+      <div class="fields">
+        <label>Adapter<select name="adapter" required>
+          <option value="">Select provider</option>
+          {% for key, url in api_endpoints.items() %}<option value="{{ key }}" data-url="{{ url }}">{{ key|upper }}</option>{% endfor %}
+        </select></label>
+        <label>API timeout (seconds)<input name="api_timeout" type="number" min="1" max="120" required value="30"></label>
+      </div>
+      <small id="api-url"></small>
+      <label id="keep-api-row" hidden><input name="keep_api" type="checkbox"> Keep stored API key</label>
+      <label>API key<input name="api_key" type="password" autocomplete="new-password" required></label>
+      <fieldset id="onesignal-fields">
+        <label>OneSignal App ID<input name="app_id" required></label>
+        <label><input name="consent" type="checkbox" required> I authorize OneSignal to create email subscriptions for previously unknown addresses.</label>
+      </fieldset>
+      <small>Only compatible single-recipient messages use the API. Configure both transports on the same account to share quotas. Removing a transport deletes its saved credentials.</small>
+    </fieldset>
+    <fieldset id="smtp-fields">
+    <h3>SMTP connection</h3>
+    <div class="fields">
+      <label>SMTP gateway<input name="host" autocomplete="off" required></label>
+      <label>Port<input name="port" type="number" min="1" max="65535" required value="587"></label>
+      <label>Encryption<select name="mode"><option value="starttls">STARTTLS</option><option value="tls">Implicit TLS</option>{% if private %}<option value="plain">Plaintext (local only)</option>{% endif %}</select></label>
+      <label>Timeout (seconds)<input name="timeout_seconds" type="number" min="1" max="120" required value="30"></label>
+    </div>
+    {% if private %}<label><input type="checkbox" name="verify_cert" checked> Verify certificate</label>{% endif %}
+    <label id="keep-row" hidden><input name="keep" type="checkbox"> Keep stored credentials</label>
+    <div class="fields">
+      <label>SMTP username<input name="username" autocomplete="off"></label>
+      <label>SMTP password or key<input name="password" type="password" autocomplete="new-password"></label>
+    </div>
+    <label>Save as local preset for domain (optional)<input name="preset" placeholder="example.com · excludes credentials and quotas"></label>
+    </fieldset>
+    <h3>Routing &amp; limits</h3>
+    <small>Lower priorities send first. Blank limits are unlimited. Quota resets at 00:00 UTC.</small>
+    <div class="fields">
+      <label>Priority<input type="number" name="priority" value="{{ next_priority }}" required></label>
+      <label>Count quota per<select name="unit"><option value="message">Message</option><option value="recipient">Recipient</option></select></label>
+      <label>Daily quota<input type="number" name="per_day" min="1"></label>
+      <label>Monthly quota<input type="number" name="per_month" min="1"></label>
+      <label>Monthly quota reset
+        <select name="month_reset_day" required>
+          {% for day in range(1, 32) %}
+          <option value="{{ day }}">{{ reset_schedule(day) }}</option>
+          {% endfor %}
+          <option value="last">{{ reset_schedule('last') }}</option>
+        </select>
+      </label>
+    </div>
+    <small>Shorter months use their last day. Resets happen at the start of the selected day. Choose the 1st to reset after the month ends.</small>
+    <details><summary>Advanced submission limits</summary><div class="fields">
+      {% for key in ['per_second','per_minute','per_hour','max_concurrent'] %}
+      <label>{{ key|replace('_',' ')|capitalize }}<input type="number" min="1" name="{{ key }}"></label>
+      {% endfor %}
+    </div></details>
+    <label><input type="checkbox" name="enabled"> Enable for routing immediately</label>
+    <footer>
+      <div id="provider-result" role="status"></div>
+      <div class="actions"><button type="button" class="btn" id="probe">Test SMTP</button><button type="button" class="btn" id="probe-api">Test API</button><button type="submit" class="btn primary">Save provider</button></div>
+    </footer>
+  </form>
+</dialog>

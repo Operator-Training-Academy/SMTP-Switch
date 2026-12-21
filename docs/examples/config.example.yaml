@@ -1,4 +1,4 @@
-# smtp_switch configuration — copy to config.yaml and fill in real values.
+# Optional: copy to config.yaml for file-based deployment settings.
 # Any leaf can be overridden by env: SMTP_SWITCH_<SECTION>__<KEY> (e.g.
 # SMTP_SWITCH_PROVIDERS is not overridable this way — use the file for lists).
 
@@ -60,7 +60,7 @@ providers:
       per_hour: null
       per_day: 10000
       per_month: 200000
-      month_reset_day: 1
+      month_reset_day: 1  # 1..31 or last; shorter months use the last day at 00:00 UTC
 
   - name: mailgun
     enabled: true

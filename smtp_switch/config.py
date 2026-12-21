@@ -13,6 +13,8 @@ import os
 from functools import lru_cache
 from pathlib import Path
 from typing import Annotated, Literal
+from urllib.parse import urlsplit
+from uuid import UUID
 
 import yaml
 from pydantic import BaseModel, Field, field_validator, model_validator
@@ -22,18 +24,39 @@ from pydantic_settings import (
     SettingsConfigDict,
 )
 from pydantic_settings.sources import InitSettingsSource
+from sqlalchemy.engine import URL
 
 DEFAULT_CONFIG_PATH = "config.yaml"
 ENV_PREFIX = "SMTP_SWITCH_"
 
 PositiveInt = Annotated[int, Field(gt=0)]
 NonNegInt = Annotated[int, Field(ge=0)]
+Port = Annotated[int, Field(ge=1, le=65535)]
+
+
+def advertised_host(value: str) -> str:
+    value = value.strip().lower()
+    if not value:
+        return value
+    try:
+        address = ipaddress.ip_address(value)
+    except ValueError:
+        from smtp_switch.providers.catalog import hostname
+
+        if hostname(value) != value:
+            raise ValueError("Enter a hostname without a port or URL") from None
+    else:
+        if address.is_unspecified:
+            raise ValueError("A wildcard bind address is not a client hostname")
+    return value
 
 
 class TLSConfig(BaseModel):
     cert_file: Path | None = None
     key_file: Path | None = None
     require_starttls: bool = False
+    check_interval: NonNegInt = 3600
+    expiry_warning: NonNegInt = 30
 
     @model_validator(mode="after")
     def _check_pair(self) -> TLSConfig:
@@ -49,6 +72,13 @@ class TLSConfig(BaseModel):
 
 
 class IngressConfig(BaseModel):
+    public_host: str = ""
+    docker_host: str = ""
+    public_port: Port | None = None
+    published_address: str = ""
+    guide_port: Port | None = None
+    guide_docker_host: str = ""
+    _hosts = field_validator("public_host", "docker_host")(advertised_host)
     host: str = "0.0.0.0"
     port: NonNegInt = 2525  # 0 => bind an ephemeral port (tests)
     hostname: str = "smtp-switch.local"
@@ -60,6 +90,8 @@ class IngressConfig(BaseModel):
     @field_validator("allowed_ips")
     @classmethod
     def _validate_cidrs(cls, v: list[str]) -> list[str]:
+        if not v:
+            raise ValueError("Provide at least one source IP or subnet")
         for entry in v:
             ipaddress.ip_network(entry, strict=False)
         return v
@@ -104,7 +136,7 @@ class ProviderLimits(BaseModel):
     per_hour: PositiveInt | None = None
     per_day: PositiveInt | None = None
     per_month: PositiveInt | None = None
-    month_reset_day: int = Field(default=1, ge=1, le=28)
+    month_reset_day: Annotated[int, Field(ge=1, le=31)] | Literal["last"] = 1
 
     @property
     def sliding_windows(self) -> dict[str, tuple[int, int]]:
@@ -141,12 +173,48 @@ class ProviderSMTP(BaseModel):
         return self
 
 
+DEMO_API_ENABLED = False
+
+
+class ProviderAPI(BaseModel):
+    model_config = {"extra": "forbid"}
+    adapter: Literal["smtp2go", "resend", "onesignal", "demo"]
+    key: str = Field(repr=False, min_length=1, max_length=4096, pattern=r"^[!-~]+$")
+    app_id: UUID | None = None
+    allow_subscriptions: bool = False
+    timeout_seconds: int = Field(default=30, ge=1, le=120)
+
+    @model_validator(mode="after")
+    def consent(self) -> ProviderAPI:
+        if self.adapter == "demo" and (not DEMO_API_ENABLED or self.key not in {
+            "accept", "deny", "throttle", "timeout", "error", "reject", "partial", "quota"
+        }):
+            raise ValueError("Invalid simulator scenario or simulator not enabled")
+        if self.adapter == "onesignal" and not (self.app_id and self.allow_subscriptions):
+            raise ValueError("OneSignal requires an App ID and explicit subscription consent")
+        return self
+
+
 class ProviderConfig(BaseModel):
+    display_name: str | None = Field(default=None, max_length=100)
+    transport: Literal["smtp", "api", "api_smtp", "smtp_api"] = "smtp"
+    quota_unit: Literal["message", "recipient"] = "message"
     name: str = Field(pattern=r"^[a-z0-9][a-z0-9_-]*$")
     enabled: bool = True
     priority: int = 100
-    smtp: ProviderSMTP
+    smtp: ProviderSMTP | None = None
+    api: ProviderAPI | None = None
     limits: ProviderLimits = Field(default_factory=ProviderLimits)
+
+    @model_validator(mode="after")
+    def check_transports(self) -> ProviderConfig:
+        if ("smtp" in self.transport) != bool(self.smtp):
+            raise ValueError("SMTP configuration must match the delivery method")
+        if ("api" in self.transport) != bool(self.api):
+            raise ValueError("API configuration must match the delivery method")
+        if self.api and self.api.adapter == "onesignal" and self.smtp:
+            raise ValueError("OneSignal is API only")
+        return self
 
 
 class CircuitBreakerConfig(BaseModel):
@@ -156,18 +224,53 @@ class CircuitBreakerConfig(BaseModel):
 
 
 class WebConfig(BaseModel):
+    public_origin: str = ""
+
+    @field_validator("public_origin")
+    @classmethod
+    def _origin(cls, value: str) -> str:
+        value = value.rstrip("/")
+        if value:
+            parts = urlsplit(value)
+            if (parts.scheme != "https" or not parts.hostname or parts.username is not None
+                    or parts.path or parts.query or parts.fragment):
+                raise ValueError("Expected the HTTPS dashboard origin without a path")
+        return value
+
     host: str = "127.0.0.1"
     port: NonNegInt = 8080  # 0 => bind an ephemeral port (tests)
     session_secret: str = Field(default="change-me-in-config", min_length=8)
     session_ttl_seconds: PositiveInt = 86_400
+    allow_private_relays: bool = False
 
 
 class DatabaseConfig(BaseModel):
-    url: str = "sqlite+aiosqlite:///./data/smtp_switch.db"
+    url: str = Field(default="sqlite+aiosqlite:///./data/smtp_switch.db", repr=False)
+    host: str | None = None
+    port: int = Field(default=5432, ge=1, le=65535)
+    user: str = "smtp_switch"
+    name: str = "smtp_switch"
+    password: str | None = Field(default=None, repr=False)
+    ssl_mode: Literal[
+        "disable", "allow", "prefer", "require", "verify-ca", "verify-full"
+    ] = "prefer"
+    pool_size: PositiveInt = 5
+    max_overflow: NonNegInt = 10
+    connect_timeout: PositiveInt = 10
+    connect_retries: NonNegInt = 10
     echo: bool = False
-    # Create any missing tables on startup. Convenient for single-file SQLite;
-    # set false when you manage the schema with Alembic migrations.
     auto_create: bool = True
+
+    @model_validator(mode="after")
+    def database_url(self) -> DatabaseConfig:
+        if self.host:
+            self.url = URL.create(
+                "postgresql+asyncpg", self.user, self.password, self.host, self.port, self.name,
+                query={"ssl": self.ssl_mode},
+            ).render_as_string(hide_password=False)
+        elif self.url.startswith("postgresql://"):
+            self.url = self.url.replace("postgresql://", "postgresql+asyncpg://", 1)
+        return self
 
 
 class LoggingConfig(BaseModel):

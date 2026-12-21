@@ -9,7 +9,7 @@ production" issues are as useful as code.
 Requires Python 3.11 or newer.
 
 ```bash
-git clone https://github.com/saderi/SMTP-Switch.git
+git clone https://github.com/Operator-Training-Academy/SMTP-Switch.git
 cd SMTP-Switch
 
 python -m venv .venv && . .venv/bin/activate
@@ -24,24 +24,29 @@ ruff check .
 mypy smtp_switch
 ```
 
-CI runs the same three on every push and pull request, then builds the Docker image
-and smoke-tests that the container starts and serves `/healthz`.
+Set `TEST_POSTGRES_URL` to a disposable PostgreSQL admin URL (`postgresql://...`)
+to run the suite against PostgreSQL. Tests create and drop uniquely named databases.
+CI validates Compose and runs both database suites. Image builds and `/healthz` smoke tests
+on AMD64 and ARM64 happen only in the separate GHCR release workflow, triggered by `v*`
+tags. A `v0.2.0` tag produces `0.2.0`, `0.2`, `latest` and a short commit SHA tag.
+For public installs, set the GHCR package visibility to public after the first push.
 
 ### Running it locally
 
 ```bash
-cp config.example.yaml config.yaml
-$EDITOR config.yaml                       # at least one provider; set web.session_secret
-
-smtp-switch-admin user add admin --generate
-smtp-switch-admin account add app1 --generate
-
-smtp-switch -c config.yaml
+python -m tests.local_demo
 ```
 
-Then submit test mail to `localhost:2525` (for example with `swaks`) and watch the
-dashboard on `http://localhost:8080`. `smtp-switch --no-ingress` and
-`smtp-switch --no-web` are useful for narrowing things down.
+See the [local demo](README.md#run-from-source-instead) for setup and test messages.
+To build the production runtime from source, copy `.env.example` to `.env.dev` and
+configure a dedicated development database on a [shared network](docs/postgresql.md).
+
+```bash
+docker compose --env-file .env.dev -p smtp-switch-dev -f docker-compose.yml -f compose.dev.yml up -d --build
+```
+
+The separate project name keeps the development volume isolated. Set `SMTP_PORT`
+and `WEB_PORT` to free host ports if running alongside another instance.
 
 ## Project layout
 
@@ -49,7 +54,7 @@ dashboard on `http://localhost:8080`. `smtp-switch --no-ingress` and
 |---|---|
 | `smtp_switch/ingress/` | `aiosmtpd` server, source-IP allowlist, SMTP-AUTH account store |
 | `smtp_switch/dispatch/` | dispatcher/queue (`worker.py`), `router.py`, `rate_limiter.py`, circuit breaker (`health.py`), outbound relay (`sender.py`) |
-| `smtp_switch/providers/` | effective provider list = static config + live DB overrides |
+| `smtp_switch/providers/` | SMTP catalog, discovery, YAML and encrypted dashboard registry |
 | `smtp_switch/db/` | SQLAlchemy 2.0 models and async session handling |
 | `smtp_switch/web/` | FastAPI app: dashboard views, JSON API, `/metrics`, `/healthz` |
 | `smtp_switch/config.py` | Pydantic settings models + YAML/env loader |

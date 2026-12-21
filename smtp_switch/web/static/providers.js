@@ -1,0 +1,236 @@
+const editor = document.querySelector('#provider-editor');
+const form = editor.querySelector('form');
+const fields = form.elements;
+const hint = editor.querySelector('#provider-hint');
+const result = editor.querySelector('#provider-result');
+const presetList = editor.querySelector('#presets');
+const discovery = editor.querySelector('#discovery-results');
+const discoverButton = editor.querySelector('#discover');
+let lookupId = 0;
+function clearLookup() {
+  lookupId++;
+  discovery.replaceChildren();
+  discoverButton.disabled = false;
+}
+let editing, catalog = [];
+
+function renderTransport() {
+  const method = fields.transport.value;
+  const one = fields.adapter.value === 'onesignal';
+  for (const [id, enabled] of [['api-fields',method.includes('api')],['smtp-fields',method.includes('smtp')],['onesignal-fields',one]]) {
+    const section = editor.querySelector('#' + id);
+    section.disabled = section.hidden = !enabled;
+  }
+  editor.querySelector('#api-url').textContent = fields.adapter.value === 'demo'
+    ? 'Simulator only. Enter a scenario as the key: accept, deny, throttle, quota, reject, partial, error or timeout.'
+    : fields.adapter.selectedOptions[0]?.dataset.url || '';
+  editor.querySelector('#probe').hidden = !method.includes('smtp');
+  editor.querySelector('#probe-api').hidden = !method.includes('api');
+  fields.api_key.disabled = fields.keep_api.checked;
+  result.textContent = '';
+}
+fields.keep_api.onchange = renderTransport;
+fields.transport.onchange = () => {
+  if (fields.adapter.value === 'onesignal' && fields.transport.value !== 'api') fields.adapter.value = '';
+  renderTransport();
+};
+fields.adapter.onchange = () => {
+  fields.keep_api.checked = fields.consent.checked = false;
+  fields.api_key.value = fields.app_id.value = '';
+  if (fields.adapter.value === 'onesignal') fields.transport.value = 'api';
+  renderTransport();
+};
+
+function slug(label) {
+  return label.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 64);
+}
+function domainOf(text) {
+  try {
+    const url = new URL(text.includes('://') ? text : `https://${text}`);
+    return url.username || url.password ? '' : url.hostname.replace(/\.$/, '');
+  } catch { return ''; }
+}
+function fill(p) {
+  clearLookup();
+  fields.display_name.value = p.label;
+  fields.slug.value = slug(p.label);
+  fields.host.value = p.host || '';
+  fields.port.value = p.port || 587;
+  fields.mode.value = p.mode || 'starttls';
+  fields.transport.value = p.api_only ? 'api' : 'smtp';
+  fields.adapter.value = p.adapter || ({'smtp2go.com':'smtp2go','resend.com':'resend','onesignal.com':'onesignal'}[p.domain] || '');
+  fields.adapter.onchange();
+  fields.username.value = p.username || '';
+  fields.password.value = '';
+  hint.textContent = `${p.label} · ${p.hint || 'Verify the discovered gateway before entering credentials.'}`;
+  if (p.domain) hint.textContent = `${p.local ? 'Local preset' : 'Built-in preset'} · ${hint.textContent}`;
+  result.textContent = '';
+}
+function filterCatalog() {
+  const q = fields.search.value.trim().toLowerCase();
+  const domain = domainOf(q);
+  const matches = catalog.filter(p => q && (p.label.toLowerCase() === q ||
+    domain === p.host || domain === p.domain || domain.endsWith('.' + p.domain)));
+  const exact = matches.sort((a,b) => b.domain.length - a.domain.length)[0];
+  presetList.replaceChildren();
+  for (const p of catalog) {
+    if (!matches.includes(p) && !`${p.label} ${p.domain} ${p.host || ''}`.toLowerCase().includes(q)) continue;
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'btn';
+    button.textContent = p.label + (p.api_only ? ' · API only' : p.local ? ' · local' : '');
+    button.onclick = () => fill(p);
+    presetList.append(button);
+  }
+  if (exact) fill(exact);
+  else {
+    fill({label:'', host:'', port:587, mode:'starttls'});
+    hint.textContent = 'Choose a preset or enter your connection settings below.';
+  }
+}
+fields.search.oninput = filterCatalog;
+fields.display_name.oninput = () => {
+  if (!editing) fields.slug.value = slug(fields.display_name.value);
+};
+fields.keep.onchange = () => {
+  fields.username.disabled = fields.password.disabled = fields.keep.checked;
+};
+editor.querySelector('#custom').onclick = () => {
+  const host = domainOf(fields.search.value);
+  fill({label:host, host, port:587, mode:'starttls', hint:'Check the submission hostname.'});
+  fields.host.focus();
+};
+discoverButton.onclick = async () => {
+  const domain = domainOf(fields.search.value);
+  if (!domain) { hint.textContent = 'Enter a domain to look up.'; return; }
+  const id = ++lookupId;
+  discoverButton.disabled = true;
+  discovery.textContent = `Checking published settings for ${domain}…`;
+  try {
+    const p = await api('/discover?domain=' + encodeURIComponent(domain));
+    if (lookupId !== id) return;
+    discovery.replaceChildren();
+    for (const check of p.checks) {
+      const line = document.createElement('div');
+      line.textContent = `${check.source} · ${check.domain} — ${check.status}`;
+      discovery.append(line);
+    }
+    const summary = document.createElement('p');
+    discovery.append(summary);
+    if (p.host) {
+      const auth = p.authentication?.length ? ` · Authentication: ${p.authentication.join(', ')}` : '';
+      summary.textContent = `${p.host}:${p.port} · ${p.mode === 'tls' ? 'Implicit TLS' : 'STARTTLS'}${auth}`;
+      const use = document.createElement('button');
+      use.type = 'button';
+      use.className = 'btn';
+      use.textContent = 'Use settings';
+      use.onclick = () => fill({...p, hint:`${p.source} · Verify this gateway before entering credentials.`});
+      discovery.append(use);
+    } else summary.textContent = 'No secure SMTP settings found. Enter your gateway manually.';
+  } catch (e) {
+    if (lookupId === id) discovery.textContent = e.message;
+  } finally {
+    if (lookupId === id) discoverButton.disabled = false;
+  }
+};
+async function openProvider(name) {
+  editing = name;
+  form.reset();
+  hint.textContent = result.textContent = '';
+  editor.querySelector('#editor-title').textContent = name ? 'Edit provider' : 'Add provider';
+  fields.slug.readOnly = editor.querySelector('#choose-provider').hidden = !!name;
+  editor.querySelector('#keep-row').hidden = true;
+  editor.querySelector('#keep-api-row').hidden = true;
+  try {
+    if (name) {
+      const p = await api(`/providers/${name}`);
+      fields.slug.value = name;
+      fields.display_name.value = p.display_name || name;
+      fields.priority.value = p.priority;
+      fields.enabled.checked = p.enabled;
+      fields.unit.value = p.quota_unit;
+      fields.transport.value = p.transport;
+      if (p.smtp) {
+        fields.mode.value = p.smtp.tls ? 'tls' : p.smtp.starttls ? 'starttls' : 'plain';
+        if (fields.verify_cert) fields.verify_cert.checked = p.smtp.verify_cert;
+        for (const key of ['host','port','timeout_seconds']) fields[key].value = p.smtp[key];
+      }
+      if (p.api) {
+        fields.adapter.value = p.api.adapter;
+        fields.api_timeout.value = p.api.timeout_seconds;
+        fields.app_id.value = p.api.app_id || '';
+        fields.consent.checked = p.api.allow_subscriptions;
+        fields.keep_api.checked = true;
+        editor.querySelector('#keep-api-row').hidden = false;
+      }
+      for (const [k,v] of Object.entries(p.limits)) fields[k].value = v ?? '';
+      fields.keep.checked = p.authenticated;
+      editor.querySelector('#keep-row').hidden = !p.authenticated;
+    } else {
+      catalog = await api('/catalog');
+      filterCatalog();
+    }
+    fields.keep.onchange();
+    renderTransport();
+    editor.showModal();
+    editor.scrollTop = 0;
+  } catch (e) { alert(e.message); }
+}
+editor.onclose = () => { clearLookup(); form.reset(); };
+
+function payload() {
+  const transport = fields.transport.value;
+  const smtp = transport.includes('smtp');
+  const useApi = transport.includes('api');
+  const one = fields.adapter.value === 'onesignal';
+  const limits = {};
+  const reset = fields.month_reset_day.value;
+  limits.month_reset_day = reset === 'last' ? reset : Number(reset);
+  for (const k of ['per_day','per_month','per_hour','per_minute','per_second','max_concurrent']) {
+    limits[k] = Number(fields[k].value) || null;
+  }
+  return JSON.stringify({
+    name:fields.slug.value, display_name:fields.display_name.value.trim(),
+    priority:Number(fields.priority.value), enabled:fields.enabled.checked,
+    transport, quota_unit:fields.unit.value, limits, preset_domain:smtp && fields.preset.value.trim() || null,
+    keep_credentials:smtp && fields.keep.checked, keep_api_key:useApi && fields.keep_api.checked,
+    api:useApi ? {adapter:fields.adapter.value, key:fields.keep_api.checked ? 'accept' : fields.api_key.value,
+      app_id:one ? fields.app_id.value : null, allow_subscriptions:one && fields.consent.checked,
+      timeout_seconds:Number(fields.api_timeout.value)} : null,
+    smtp:smtp ? {host:fields.host.value.trim(),port:Number(fields.port.value),
+      tls:fields.mode.value === 'tls',starttls:fields.mode.value === 'starttls',
+      timeout_seconds:Number(fields.timeout_seconds.value),verify_cert:fields.verify_cert?.checked ?? true,
+      username:fields.username.value || null,password:fields.password.value || null} : null
+  });
+}
+function tested(res) {
+  if (res.api) return 'API probe succeeded. Send permissions were not tested.';
+  return (res.authenticated ? 'Connected and authenticated.' : 'Connected without authentication.') + ' No email sent.';
+}
+async function submitProvider(test) {
+  if (!form.reportValidity()) return;
+  result.className = '';
+  result.textContent = test ? 'Connecting…' : 'Saving…';
+  const path = test ? `/provider-test?method=${test}` : editing ? `/providers/${editing}` : '/providers';
+  try {
+    const res = await api(path,{method: editing && !test ? 'PUT' : 'POST',body:payload()});
+    if (test) result.textContent = tested(res);
+    else location.reload();
+  } catch (e) { result.textContent = e.message; result.className = 'error'; }
+}
+form.onsubmit = ev => { ev.preventDefault(); submitProvider(false); };
+editor.querySelector('#probe').onclick = () => submitProvider('smtp');
+editor.querySelector('#probe-api').onclick = () => submitProvider('api');
+async function manageProvider(name, action, method='smtp') {
+  try {
+    if (action === 'delete') {
+      if (!confirm(`Remove ${name}? Delivery history and quota usage will be retained.`)) return;
+      await api(`/providers/${name}`,{method:'DELETE'});
+    } else {
+      if (action === 'import' && !confirm('Use an encrypted dashboard copy instead of YAML for this provider?')) return;
+      const res = await api(`/providers/${name}/${action}?method=${method}`,{method:'POST'});
+      if (action === 'test') return alert(tested(res));
+    }
+    location.reload();
+  } catch (e) { alert(e.message); }
+}

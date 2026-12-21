@@ -1,9 +1,13 @@
 {% extends "base.html" %}
 {% block content %}
 <form class="card login" onsubmit="return doLogin(event)">
+  {% if setup %}
+  <p>Enter the one-time setup token from the server console or local setup file.</p>
+  <label>Setup token <input name="token" type="password" autocomplete="off" required></label>
+  {% endif %}
   <label>Username <input name="username" autocomplete="username" required autofocus></label>
-  <label>Password <input name="password" type="password" autocomplete="current-password" required></label>
-  <button type="submit">Sign in</button>
+  <label>Password <input name="password" type="password" {% if setup %}minlength="12" autocomplete="new-password" placeholder="At least 12 characters"{% else %}autocomplete="current-password"{% endif %} required></label>
+  <button class="btn primary" type="submit">{{ title }}</button>
   <p class="error" id="err" hidden></p>
 </form>
 {% endblock %}

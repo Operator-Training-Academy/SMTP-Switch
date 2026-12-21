@@ -7,8 +7,17 @@ from typing import Any
 
 from sqlalchemy import func, select
 
-from smtp_switch.db.models import DeliveryAttempt, Message, MessageStatus
+from smtp_switch.applications import ApplicationOptions, new_profile, usage
+from smtp_switch.db.models import (
+    Account,
+    ApplicationProfile,
+    DeliveryAttempt,
+    Message,
+    MessageStatus,
+)
 from smtp_switch.db.session import session_scope
+from smtp_switch.dispatch.health import health_key
+from smtp_switch.providers.http import ENDPOINTS
 from smtp_switch.runtime import RuntimeContext
 from smtp_switch.util import utcnow
 
@@ -54,7 +63,7 @@ async def provider_overview(ctx: RuntimeContext) -> list[dict[str, Any]]:
     breaker_snap = ctx.breaker.snapshot()
     out: list[dict[str, Any]] = []
     for cfg in ctx.registry.all():
-        check = await ctx.rate_limiter.check(cfg.name)
+        check = await ctx.rate_limiter.check(cfg.name, config=cfg)
         limits = cfg.limits
         limit_map = {
             "per_second": limits.per_second,
@@ -69,15 +78,30 @@ async def provider_overview(ctx: RuntimeContext) -> list[dict[str, Any]]:
             if limit is None:
                 continue
             room = (check.headroom or {}).get(window, limit)
-            windows.append({
+            entry: dict[str, Any] = {
                 "window": window,
                 "limit": limit,
-                "used": max(0, limit - room),
+                "used": check.quota_used.get(window, max(0, limit - room)),
                 "headroom": room,
-            })
-        bs = breaker_snap.get(cfg.name, {})
+            }
+            if window in check.resets_at:
+                reset = check.resets_at[window]
+                entry["resets_at"] = reset.isoformat() + "Z"
+                entry["reset_label"] = reset.strftime("%d %b %Y, %H:%M UTC").lstrip("0")
+            windows.append(entry)
+        methods = cfg.transport.split("_")
+        states = {t: breaker_snap.get(health_key(cfg.name, t), {}) for t in methods}
+        bs = states[methods[0]]
+        available = any(ctx.breaker.is_available(health_key(cfg.name, t)) for t in methods)
+        smtp = cfg.smtp
+        mode = ("TLS" if smtp.tls else "STARTTLS" if smtp.starttls else "Plaintext") if smtp else ""
+        cooling = ctx.breaker.cooling(cfg.name)
         out.append({
             "name": cfg.name,
+            "display_name": cfg.display_name or cfg.name,
+            "managed": cfg.name in ctx.registry.managed,
+            "quota_unit": cfg.quota_unit,
+            "month_reset_day": limits.month_reset_day,
             "priority": cfg.priority,
             "enabled": ctx.registry.is_enabled(cfg.name),
             "config_enabled": cfg.enabled,
@@ -86,26 +110,68 @@ async def provider_overview(ctx: RuntimeContext) -> list[dict[str, Any]]:
             "last_failure_at": bs.get("last_failure_at"),
             "last_success_at": bs.get("last_success_at"),
             "inflight": ctx.rate_limiter.inflight(cfg.name),
-            "accepting": check.allowed and ctx.breaker.is_available(cfg.name),
+            "accepting": (ctx.registry.is_enabled(cfg.name) and check.allowed
+                          and available and not cooling),
             "blocking_window": check.blocking_window,
             "windows": windows,
-            "smtp_host": f"{cfg.smtp.host}:{cfg.smtp.port}",
+            "transport": " → ".join(methods).upper(),
+            "methods": {t: states[t].get("status", "closed") for t in methods},
+            "cooldown": ctx.breaker.cooldowns.get(cfg.name) if cooling else None,
+            "api_endpoint": ENDPOINTS[cfg.api.adapter] if cfg.api else None,
+            "tls_mode": mode,
+            "smtp_host": f"{smtp.host}:{smtp.port}" if smtp else None,
         })
     return out
 
 
+async def applications(ctx: RuntimeContext) -> list[dict]:
+    now = utcnow()
+    result = []
+    async with session_scope() as db:
+        rows = await db.execute(select(Account, ApplicationProfile).outerjoin(
+            ApplicationProfile).order_by(Account.username))
+        for account, profile in rows:
+            if profile is None:
+                profile = await new_profile(db, account, now)
+            options = ApplicationOptions.model_validate(profile.options)
+            counts = usage(profile, now)
+            status = "Active"
+            if not account.enabled:
+                status = "Disabled"
+            elif ctx.ingress and ctx.ingress.accounts.recent_failure(account.username):
+                status = "Authentication error"
+            elif any(getattr(options, k) and v >= getattr(options, k) for k, v in counts.items()):
+                status = "Quota reached"
+            elif not account.last_used_at:
+                status = "Awaiting connection"
+            elif now - account.last_used_at > timedelta(days=1):
+                status = "Inactive"
+            result.append({
+                "id": account.id, "username": account.username, "enabled": account.enabled,
+                "description": account.description, "priority": profile.priority,
+                "last_used_at": account.last_used_at, "created_at": account.created_at,
+                "options": options.model_dump(), "counts": counts, "status": status,
+            })
+    return result
+
+
 async def list_messages(
-    *, status: str | None = None, q: str | None = None, limit: int = 50, offset: int = 0
+    *, status: str | None = None, q: str | None = None, limit: int = 50, offset: int = 0,
+    application: str | None = None, provider: str | None = None,
 ) -> list[Message]:
     stmt = select(Message).order_by(Message.received_at.desc()).limit(limit).offset(offset)
     if status:
         stmt = stmt.where(Message.status == status)
+    if application:
+        stmt = stmt.where(Message.submitting_account == application)
+    if provider:
+        stmt = stmt.where(Message.provider_used == provider)
     if q:
         like = f"%{q}%"
         stmt = stmt.where(
-            Message.from_addr.like(like)
-            | Message.subject.like(like)
-            | Message.message_id_header.like(like)
+            Message.from_addr.ilike(like)
+            | Message.subject.ilike(like)
+            | Message.message_id_header.ilike(like)
         )
     async with session_scope() as db:
         return list((await db.execute(stmt)).scalars().all())

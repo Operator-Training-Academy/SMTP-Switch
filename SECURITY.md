@@ -2,7 +2,7 @@
 
 ## Supported versions
 
-SMTP-Switch is alpha (`0.1.x`). Security fixes are made on `main`. There is no
+SMTP-Switch is alpha. Security fixes are made on `main`. There is no
 backport process yet.
 
 ## Reporting a vulnerability
@@ -12,8 +12,6 @@ vulnerability.
 
 - Preferred: open a private advisory via GitHub — the repository's **Security** tab →
   **Report a vulnerability**.
-- Alternatively, email the maintainer at `saderi@gmail.com` with "SMTP-Switch
-  security" in the subject.
 
 Include what you were running (version/commit, deployment method), what you observed,
 and a minimal reproduction if you have one. You will get an acknowledgement within a
@@ -40,8 +38,8 @@ mitigations:
   certificates.
 - **Protect the dashboard/API (port `8080`).** They share a single session cookie
   and there is no API-token mechanism. Bind to localhost or a management network, or
-  place an authenticating TLS reverse proxy in front. Change the bootstrap `admin`
-  password immediately — it is printed to the log once on first start.
+  place an authenticating TLS reverse proxy in front. Protect logs containing the
+  first-run enrollment token until the administrator has been created.
 - **Keep secrets out of `config.yaml`.** Inject `web.session_secret` and provider
   passwords through `SMTP_SWITCH_*` environment variables. `web.session_secret` has
   an insecure built-in default; always set your own. `config.yaml` is in

@@ -1,6 +1,10 @@
 {% extends "base.html" %}
 {% block content %}
+{% if certificate and certificate.warning %}
+<p class="error">SMTP certificate needs attention. <a href="/settings#certificates">View certificate status</a></p>
+{% endif %}
 <section class="tiles">
+  {% if queue.get('uncertain') %}<a class="tile warn" href="/messages?status=uncertain"><span class="n">{{ queue.uncertain }}</span>Needs review</a>{% endif %}
   <div class="tile"><span class="n">{{ queue.get('queued', 0) }}</span><span class="l">Queued</span></div>
   <div class="tile"><span class="n">{{ queue.get('sending', 0) }}</span><span class="l">Sending</span></div>
   <div class="tile"><span class="n">{{ throughput.sent }}</span><span class="l">Sent / 60m</span></div>
@@ -14,7 +18,7 @@
   <tbody>
   {% for p in providers %}
     <tr>
-      <td><a href="/providers#{{ p.name }}">{{ p.name }}</a><br><small>{{ p.smtp_host }}</small></td>
+      <td><a href="/providers#{{ p.name }}">{{ p.display_name }}</a><br><small>{{ p.transport }} · {{ p.api_endpoint or p.smtp_host }}</small></td>
       <td>{{ p.priority }}</td>
       <td><span class="pill {{ p.breaker }}">{{ p.breaker }}</span></td>
       <td>{{ p.inflight }}</td>
@@ -29,9 +33,12 @@
       <td>
         {% if not p.enabled %}<span class="pill off">disabled</span>
         {% elif p.accepting %}<span class="pill ok">accepting</span>
-        {% else %}<span class="pill warn">capped ({{ p.blocking_window }})</span>{% endif %}
+        {% elif p.blocking_window %}<span class="pill warn">capped ({{ p.blocking_window }})</span>
+        {% else %}<span class="pill warn">unavailable</span>{% endif %}
       </td>
     </tr>
+  {% else %}
+    <tr><td colspan="6"><a href="/settings">Finish setup</a> or <a href="/providers">add your first provider</a>.</td></tr>
   {% endfor %}
   </tbody>
 </table>

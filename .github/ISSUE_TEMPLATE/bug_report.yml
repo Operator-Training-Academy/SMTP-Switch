@@ -14,7 +14,7 @@ body:
     attributes:
       label: SMTP-Switch version / commit
       description: Output of `git rev-parse --short HEAD`, an image tag, or the release.
-      placeholder: "0.1.0 / a1b2c3d"
+      placeholder: "0.2.0 / a1b2c3d"
     validations:
       required: true
 

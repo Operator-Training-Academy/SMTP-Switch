@@ -140,7 +140,7 @@ async def test_rate_cap_routes_to_secondary(tmp_path_dir, sinks):
 
 async def test_holds_in_queue_until_a_provider_recovers(tmp_path_dir, sinks):
     a, b = sinks
-    a.mode = b.mode = "drop"  # both refuse the connection mid-DATA
+    a.mode = b.mode = "reject"  # explicit temporary rejection, safe to retry
     app = await _app(
         tmp_path_dir, sinks,
         base_delay_seconds=1, max_delay_seconds=2,
@@ -158,6 +158,18 @@ async def test_holds_in_queue_until_a_provider_recovers(tmp_path_dir, sinks):
         a.mode = "accept"
         row = await _wait_status(mid, MessageStatus.SENT, timeout=20)
         assert row.provider_used == "primary"
+    finally:
+        await app.stop()
+
+
+async def test_disconnect_during_data_does_not_replay(tmp_path_dir, sinks):
+    a, b = sinks
+    a.mode = "drop"
+    app = await _app(tmp_path_dir, sinks)
+    try:
+        await _send(app.ctx.ingress.port)
+        await _wait_status(await _only_message_id(), MessageStatus.UNCERTAIN)
+        assert b.count == 0
     finally:
         await app.stop()
 

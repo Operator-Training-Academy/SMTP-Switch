@@ -1,8 +1,12 @@
 # SMTP-Switch
 
-[![CI](https://github.com/saderi/SMTP-Switch/actions/workflows/ci.yml/badge.svg)](https://github.com/saderi/SMTP-Switch/actions/workflows/ci.yml)
+[![CI](https://github.com/Operator-Training-Academy/SMTP-Switch/actions/workflows/ci.yml/badge.svg)](https://github.com/Operator-Training-Academy/SMTP-Switch/actions/workflows/ci.yml)
+[![Publish to GHCR](https://github.com/Operator-Training-Academy/SMTP-Switch/actions/workflows/ghcr.yml/badge.svg)](https://github.com/Operator-Training-Academy/SMTP-Switch/actions/workflows/ghcr.yml)
+[![Version: 0.2.0 in development](https://img.shields.io/badge/version-0.2.0--dev-blue)](https://github.com/Operator-Training-Academy/SMTP-Switch/releases)
+[![Container: GHCR](https://img.shields.io/badge/container-GHCR-2496ED?logo=docker&logoColor=white)](https://github.com/Operator-Training-Academy/SMTP-Switch/pkgs/container/smtp-switch)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](pyproject.toml)
+[![PostgreSQL 18](https://img.shields.io/badge/PostgreSQL-18-4169E1?logo=postgresql&logoColor=white)](docs/postgresql.md)
 [![Status: alpha](https://img.shields.io/badge/status-alpha-orange.svg)](#current-project-status)
 
 **SMTP-Switch is a self-hosted SMTP gateway that relays outbound email across multiple providers with health-aware failover, quota- and rate-aware routing, a durable on-disk queue, retry/backoff, and Prometheus metrics.**
@@ -44,8 +48,9 @@ retrying and rate-limiting handled centrally instead of in every application.
 ## Architecture
 
 Single asyncio process. Inbound mail is handled by [`aiosmtpd`](https://aiosmtpd.readthedocs.io/);
-outbound relay uses [`aiosmtplib`](https://aiosmtplib.readthedocs.io/). State lives in
-SQLite; message bodies live as files in a spool directory.
+outbound relay uses [`aiosmtplib`](https://aiosmtplib.readthedocs.io/) or the
+[OneSignal, SMTP2GO and Resend HTTPS adapters](docs/providers.md). State lives in
+PostgreSQL by default in Compose, or SQLite for lightweight installs. Message bodies live in a spool directory.
 
 ```mermaid
 flowchart TB
@@ -55,7 +60,7 @@ flowchart TB
         direction TB
         ingress["SMTP ingress<br/>IP allowlist, SMTP AUTH, optional STARTTLS"]
         spool[("Spool<br/>raw .eml files")]
-        queue[("Queue<br/>SQLite: messages, attempts")]
+        queue[("Queue<br/>PostgreSQL or SQLite")]
         dispatch["Dispatcher<br/>claim, relay, retry/backoff"]
         router["Router<br/>priority order + failover"]
         limiter["Rate / quota reservation<br/>per second/minute/hour, per day/month, concurrency"]
@@ -86,10 +91,10 @@ flowchart TB
 | Stage | Behavior |
 |---|---|
 | **Ingress** | `aiosmtpd` server on port `2525`. Enforces a source-IP allowlist (CIDR), SMTP AUTH (per-service accounts, argon2-hashed), and optional STARTTLS. Each accepted message is written to a spool file plus a `messages` row, then answered `250 ... queued as <id>`. |
-| **Queue** | SQLite. One producer task claims due messages (`queued → sending`) in batches; a pool of workers relays them. `sending` rows left behind by a crash are reset to `queued` on startup. |
+| **Queue** | One producer claims due messages (`queued → sending`) in batches; workers relay them. PostgreSQL uses `FOR UPDATE SKIP LOCKED`. Interrupted handoffs are held for review. |
 | **Routing** | Providers are tried in ascending `priority`. A provider is skipped if its circuit breaker is open, or if a reservation against its rate/quota limits fails. The first provider that grants a reservation is used. |
 | **Rate / quota** | Per provider: sliding windows (`per_second` / `per_minute` / `per_hour`), fixed period counters (`per_day` / `per_month`, with a configurable monthly reset day), and `max_concurrent`. The reservation is taken **before** the outbound connection, so concurrent workers cannot overshoot a limit. |
-| **Health** | One circuit breaker per provider: `failure_threshold` consecutive failures open it for `cooldown_seconds`, then a half-open probe closes it on success or re-opens it on failure. Breaker state is written to SQLite so a restart does not forget an ongoing outage. |
+| **Health** | One circuit breaker per provider: `failure_threshold` consecutive failures open it for `cooldown_seconds`, then a half-open probe closes it on success or re-opens it on failure. Breaker state persists across restarts. |
 | **Retry** | Roughly exponential backoff with jitter between `base_delay_seconds` and `max_delay_seconds`, bounded by `max_attempts` and `max_age_hours`. "No provider has capacity right now" uses a short fixed hold and does **not** consume a retry attempt. |
 | **Dead-letter** | Messages that exhaust retries, age out, or are rejected `5xx` by every provider move to `deadletter`, keeping their body and full per-attempt history. Requeue or download from the dashboard/API. |
 | **Observability** | Structured JSON logs, Prometheus metrics at `/metrics`, a REST API under `/api`, a `/healthz` endpoint, and a small server-rendered dashboard on port `8080`. |
@@ -140,15 +145,14 @@ Everything in this list is implemented and covered by tests.
 - Strict priority ordering with failover to the next eligible provider.
 - In-cycle failover: a single message can try several providers in one dispatch tick
   (`failover_per_tick`).
-- Store-and-forward: every message is spooled to disk and recorded in SQLite before
+- Store-and-forward: every message is spooled to disk and recorded in the database before
   it is acknowledged to the sender.
 - Durable retry queue with roughly-exponential, jittered backoff; bounded by attempt
   count and message age.
 - Dead-letter state that retains the message body and the full per-attempt log;
   requeue or download as `.eml`.
-- Crash recovery: in-flight (`sending`) messages are re-queued on startup.
-- Graceful shutdown on `SIGINT`/`SIGTERM`; in-flight messages are returned to the
-  queue.
+- Crash recovery and graceful shutdown: unsubmitted claims are requeued. Interrupted
+  upstream submissions are marked `uncertain` for manual reconciliation.
 
 **Provider protection**
 
@@ -158,8 +162,7 @@ Everything in this list is implemented and covered by tests.
 - `month_reset_day` to align the monthly quota window with a provider's billing anchor.
 - Reservations are taken before the outbound connection, so parallel workers cannot
   collectively exceed a limit.
-- Ambiguous-timeout policy favors *never exceeding a provider's limit* over *never
-  duplicating*: if a relay times out after `DATA`, the send is counted.
+- A timeout with unknown acceptance retains quota and stops automatic failover.
 
 **Ingress control**
 
@@ -190,42 +193,52 @@ Everything in this list is implemented and covered by tests.
 
 ## Quick start
 
-You need Docker with the Compose plugin. This brings up one SMTP-Switch node with a
-SQLite database in a named volume.
+Docker Compose pulls `ghcr.io/operator-training-academy/smtp-switch:latest` for
+Linux AMD64 or ARM64. `latest` follows the newest published `v*` release tag; ordinary
+CI runs do not build or publish images. By default, SMTP-Switch connects to an
+**existing PostgreSQL container on a shared Docker network**.
+[Prepare the network, database and login](docs/postgresql.md) before starting. The
+Compose file also includes a commented PostgreSQL 18 service.
+**Existing SQLite users:** [migrate first or stay on SQLite](docs/postgresql.md).
+For a local build, see [Contributing](CONTRIBUTING.md#running-it-locally).
 
 ```bash
-git clone https://github.com/saderi/SMTP-Switch.git
-cd SMTP-Switch
+mkdir smtp-switch
+cd smtp-switch
+base=https://raw.githubusercontent.com/Operator-Training-Academy/SMTP-Switch/main
+curl -fsSLO "$base/docker-compose.yml"
+for file in proxy ports smtp-network tls; do curl -fsSLO "$base/compose.$file.yml"; done
+curl -fsSLO "$base/.env.example"
+umask 077
+cp -n .env.example .env
+# Generate the session and master keys. Set POSTGRES_NETWORK, POSTGRES_HOST,
+# POSTGRES_DB, POSTGRES_USER and POSTGRES_PASSWORD for your database.
+# Choose COMPOSE_FILE and set the proxy origin and allowed application subnets.
+${EDITOR:-vi} .env
 
-# 1. Provider list and settings. Edit in your SMTP credentials + allowed_ips.
-cp config.example.yaml config.yaml
-$EDITOR config.yaml
-
-# 2. The one required secret: the dashboard session-cookie key.
-cp .env.example .env
-$EDITOR .env        # set SMTP_SWITCH_WEB__SESSION_SECRET
-
-# 3. Start it.
-docker compose up -d
-
-# 4. Create a dashboard login and a sending credential for one application.
-docker compose exec smtp-switch smtp-switch-admin user add admin --generate
-docker compose exec smtp-switch smtp-switch-admin account add app1 --generate
+docker compose pull
+docker compose up -d --wait
+docker compose logs smtp-switch
 ```
 
-Both commands print a generated password once. Then:
+See [networking and STARTTLS](docs/networking.md) for shared Docker networks,
+Nginx Proxy Manager, published ports and standalone installs. Use the
+`dashboard_setup_token` from the logs at `/login` to create the first
+administrator. Under Settings, allow the actual source address of your app (for
+Docker this can be the bridge gateway). Add and enable a provider and create an
+`app1` login under **Applications**. **Upgrading from YAML?** Enable the commented config mount
+in Compose before starting. Check port bindings and the allowlist on upgrade.
 
 | What | Where |
 |---|---|
-| SMTP submission endpoint for your applications | `localhost:2525` (SMTP AUTH with the `app1` credential) |
-| Dashboard | `http://localhost:8080` (bound to `127.0.0.1` by the Compose file) |
-| REST API + OpenAPI docs | `http://localhost:8080/api` and `/api/docs` |
-| Prometheus metrics | `http://localhost:8080/metrics` |
-| Health check | `http://localhost:8080/healthz` |
+| SMTP submission | `smtp-switch:2525` on the proxy network, or `localhost:2525` with `compose.ports.yml` |
+| Dashboard | Your proxy's HTTPS origin, or `http://localhost:8080` with published ports |
+| REST API + OpenAPI docs | `/api` and `/api/docs` |
+| Prometheus metrics and health check | `/metrics` and `/healthz` |
 
 ### Send a test message
 
-With [`swaks`](https://github.com/jetmore/swaks):
+With local published ports and [`swaks`](https://github.com/jetmore/swaks):
 
 ```bash
 swaks --server localhost:2525 \
@@ -234,7 +247,7 @@ swaks --server localhost:2525 \
   --header 'Subject: SMTP-Switch test'
 ```
 
-The shipped `config.example.yaml` leaves ingress STARTTLS off so this works without
+The default configuration leaves ingress STARTTLS off so this works without
 certificates. **Turn TLS on before any non-localhost use** — see
 [Security considerations](#security-considerations).
 
@@ -247,22 +260,54 @@ and see which provider carried it under **Provider used**.
 python -m venv .venv && . .venv/bin/activate
 pip install -e ".[dev]"
 
-cp config.example.yaml config.yaml
-$EDITOR config.yaml        # provider credentials; set web.session_secret
+python -m tests.local_demo
+```
 
-smtp-switch-admin user add admin --generate
-smtp-switch-admin account add app1 --generate
+This local test launcher uses `data/local/` and ignores deployment environment
+variables and YAML. Open `http://127.0.0.1:18080/login`; the first-run token is in
+`data/local/setup-token.txt`. Add **Local test 1** with daily quota 1 and **Local test 2**
+at a higher priority number. Enable both, leaving credentials blank. These two SMTP
+sinks accept and discard mail locally. Create a sending account, then in another
+terminal run `.venv/bin/python -m tests.send_demo`. Enter the sending credentials
+when prompted. Check Messages for the two different providers. Selecting
+a real provider will send real mail. For normal source deployments export both
+keys from `.env` and run `smtp-switch` instead.
 
-smtp-switch -c config.yaml
+On Linux, the Docker demo uses a separate PostgreSQL database and the same spool
+and ports as the SQLite Python demo. Stop the Python demo first. If you have existing
+SQLite demo records, [import them before starting](docs/postgresql.md#local-demo).
+Restarting refreshes
+the first-run token until an administrator exists.
+
+```bash
+mkdir -p data/local
+DEMO_UID=$(id -u) DEMO_GID=$(id -g) docker compose -f compose.demo.yml up -d --build
+docker compose -f compose.demo.yml ps
 ```
 
 ---
 
 ## Configuration
 
-Configuration is a single YAML file. Its path comes from `SMTP_SWITCH_CONFIG`
-(default `config.yaml` in the working directory). `config.example.yaml` is a
+The dashboard works without YAML. Optional deployment configuration comes from `SMTP_SWITCH_CONFIG`
+(default `config.yaml` in the working directory). [The example](docs/examples/config.example.yaml) is a
 complete, annotated sample.
+
+Dashboard providers are encrypted with `SMTP_SWITCH_MASTER_KEY` (Fernet); keep
+a backup separately from the database. Importing a YAML provider creates a
+database copy that takes precedence on restart. Remove the original YAML entry
+after import. Removing a provider retains history and quota usage keyed by its ID.
+Quota units apply to daily and monthly counters; rate windows count submissions.
+The dashboard can save non-secret local presets. In **Providers → Add provider**,
+paste a URL and choose **Discover SMTP settings** for an optional lookup. It checks
+submission SRV, Thunderbird ISPDB, then `https://autoconfig.<domain>/mail/config-v1.1.xml`.
+Each source tries the hostname first, then its registrable domain (including private
+suffix boundaries). Only domain names are shared. Review the suggested gateway and
+click **Use settings** before entering credentials. Managed providers default to public
+addresses and verified TLS. `SMTP_SWITCH_WEB__ALLOW_PRIVATE_RELAYS=true` permits
+private gateways and insecure connections for trusted local testing. Dashboard
+users are full administrators. Saved Settings values supersede deployment defaults
+for those fields. Listener bindings, ingress TLS and database URL stay external.
 
 Any scalar can be overridden by an environment variable named
 `SMTP_SWITCH_<SECTION>__<KEY>` (double underscore = one level of nesting), which is
@@ -328,7 +373,7 @@ providers:
       per_minute: 300
       per_day: 10000
       per_month: 200000
-      month_reset_day: 1      # your plan's billing anchor day (1..28)
+      month_reset_day: 1      # 1..31 or last; 00:00 UTC, clamped to the month's last day
 
   - name: mailgun
     enabled: true
@@ -392,14 +437,18 @@ one cycle. Each attempt:
 3. **Capacity gate.** Attempt a reservation against that provider's limits — every
    configured window (`per_second`/`per_minute`/`per_hour`), the day and month
    counters, and `max_concurrent`. If any is at its limit, skip the provider.
-4. **Relay.** The first provider that passes all gates gets the message over SMTP.
+4. **Relay.** The first provider that passes all gates uses its preferred compatible
+   [transport](docs/providers.md). Both transports share one account reservation.
    The relay outcome is classified:
 
    | Outcome | Meaning | Reservation | Circuit breaker | Next |
    |---|---|---|---|---|
    | `sent` (`2xx`) | Accepted | committed (counts against quota) | success | done |
-   | `connect_error` | DNS / TCP / TLS failure, or disconnect before a reply | released (does **not** count) | failure | try next provider |
-   | `transient` (`4xx`, timeout after `DATA`, auth failure) | Provider reachable, not accepted now | committed | failure | try next provider |
+   | `connect_error` / `auth_error` | Failed before submission | released if unused | failure | try fallback transport, then next provider |
+   | `transient` (SMTP `4xx`) | Provider reachable, not accepted now | committed | failure | try next provider |
+   | `uncertain` | Handoff possibly accepted | committed | failure | manual review |
+   | `throttled` | API request or account limit | released | cooldown | next provider |
+   | `rejected` | Recipient or message rejected | transport-dependent | reachable | dead-letter |
    | `permanent` (`5xx`) | Message itself rejected | committed | **success** (provider is healthy) | try next provider |
 
 When the cycle ends without a `sent`:
@@ -508,7 +557,25 @@ throughput, provider table), **Providers** (per-provider cards with breaker stat
 live limit bars, enable/disable and reset-breaker actions), **Messages**
 (status filter + search over from/subject/message-id, paginated), **Message detail**
 (headers, status, the full delivery-attempt log, download `.eml`, requeue/delete),
-and **Accounts** (manage sending credentials).
+and **Applications** (manage sending credentials). Administrator logins are in Settings.
+
+### Connect an application
+
+Choose **Applications → Add application** for each service. Select Moodle or another
+guide and save the generated SMTP password before closing the setup guide. For Moodle,
+enter `host:port` in **Site administration → Server → Email → Outgoing mail configuration**.
+Choose **TLS** for STARTTLS, **LOGIN** for authentication and the application's username
+and password. The loopback demo uses **None** for security and `127.0.0.1:2525` only
+from the same host network namespace. A separate container needs a reachable address.
+Settings → SMTP hostname changes the suggested address, not the listener or firewall.
+
+Applications share the pool unless restricted to provider IDs. Queue priority (lower
+first) and eligible providers are saved at submission. Optional submission quotas use
+fixed UTC minutes, days and calendar months. Each accepted message counts once, even
+if retried or sent to multiple recipients. Over-limit submissions get SMTP 452 so the
+client can retry. Sender restrictions match the SMTP envelope domain. On upgrade,
+historical counts start from retained messages. Active means authentication in the
+last 24 hours; authentication errors show for up to 15 minutes or until success.
 
 ### Logs
 
@@ -531,25 +598,34 @@ human-readable console renderer during development. Notable events include
 
 The provided `docker-compose.yml`:
 
-- builds the image and runs it with `restart: unless-stopped`;
-- publishes `2525` (SMTP) on all interfaces and `8080` (dashboard) on `127.0.0.1`
-  only;
-- stores the SQLite database and message spool in a named volume
-  (`smtp_switch_data`);
-- bind-mounts `./config.yaml` read-only into the container;
-- requires `SMTP_SWITCH_WEB__SESSION_SECRET` (from `.env`) and refuses to start
-  without it.
+- pulls the GHCR runtime image and runs it with `restart: unless-stopped`;
+- publishes no host ports by default; `.env.example` selects `compose.proxy.yml`;
+- joins `POSTGRES_NETWORK` and stores the message spool in `smtp_switch_data`;
+- requires `SMTP_SWITCH_WEB__SESSION_SECRET`, `SMTP_SWITCH_MASTER_KEY` and `POSTGRES_PASSWORD`.
 
-Create `config.yaml` **before** `docker compose up` (an absent bind-mount source
-becomes a directory). To use ingress STARTTLS, put the cert and key somewhere like
-`./certs/` and uncomment the `./certs:/data/certs:ro` mount.
+Use the [Compose overrides](docs/networking.md) for shared or dedicated networks,
+published ports and mounted certificates. Select the location in each application guide.
+
+#### Updating an installation
+
+Keep the same project directory, `.env`, master key and named volume. Back up the
+volume before upgrading. Set `SMTP_SWITCH_VERSION` to a published tag (e.g. `0.2.0`
+once released, without a `v`) or leave it at `latest` for the newest release tag.
+
+```bash
+docker compose pull
+docker compose up -d --wait
+```
+
+If the pull is denied, check that the tag has been published and the GHCR package
+is public, or authenticate with `docker login ghcr.io` for private packages.
 
 ### Container, generally
 
 The image runs as a non-root user (uid `10001`) and writes only under `/data`.
 
-- **Persistent storage:** mount a volume at `/data`. It holds the SQLite database
-  (`/data/smtp_switch.db`), the message spool (`/data/spool/`), and — if you use
+- **Persistent storage:** mount a volume at `/data`. It holds the optional SQLite
+  database (`/data/smtp_switch.db`), the message spool (`/data/spool/`), and — if you use
   ingress TLS — the certificate/key. Back it up like any stateful service; the spool
   contains message bodies that have not yet reached a provider.
 - **If you bind-mount a host directory** instead of a named volume, it must be
@@ -564,13 +640,9 @@ The image runs as a non-root user (uid `10001`) and writes only under `/data`.
 
 ### Database
 
-Defaults to SQLite, which suits the single-instance design. The schema is created on
-first start (`database.auto_create: true`). To manage it with Alembic instead, set
-`auto_create: false` and run `alembic upgrade head` (the URL is read from your
-config). Other SQLAlchemy backends are not tested and would not currently buy you
-anything: SMTP-Switch keeps rate-limit and concurrency state partly in process
-memory, so it is single-instance regardless of the database (see
-[Current project status](#current-project-status)).
+Compose defaults to external PostgreSQL. Standalone Python and `compose.sqlite.yml` default
+to SQLite. See [database setup, migration and rollback](docs/postgresql.md) for
+shared networks, bundled PostgreSQL, schema management and backups. Run one SMTP-Switch instance.
 
 ### Kubernetes / Helm
 
@@ -598,10 +670,9 @@ infrastructure.
   shipped example config has TLS off purely so the quick start works without
   certificates.
 - **Protect the dashboard and API.** They share one session cookie and there is no
-  API token mechanism. The Compose file binds `8080` to `127.0.0.1`. If you expose
+  API token mechanism. The optional ports override defaults to loopback. If you expose
   it, put it behind a reverse proxy that enforces TLS and, ideally, an additional
-  auth layer. Change the bootstrap `admin` password immediately — it is printed to
-  the log once on first start.
+  auth layer. Protect first-run logs until the setup token has been consumed.
 - **Handle secrets outside the config file.** Inject `web.session_secret` and
   provider passwords via `SMTP_SWITCH_*` environment variables (the Compose file
   does this for the session secret). `config.yaml` is in `.gitignore`; keep it that
@@ -641,9 +712,7 @@ Report suspected vulnerabilities privately — see [SECURITY.md](SECURITY.md).
   user preferences, digesting. This is SMTP only.
 - You need **multi-node high availability today**. SMTP-Switch is currently
   single-instance; running two would double-count against provider limits.
-- You need **exactly-once delivery**. There is no idempotency key; an ambiguous
-  timeout is resolved in favor of not exceeding a provider limit, which can mean a
-  duplicate.
+- You need **exactly-once delivery** across providers. Ambiguous submissions require review.
 
 ---
 
@@ -672,8 +741,8 @@ SMTP", concentrating the reliability logic in one place.
 
 **Alpha. Young, tested at the component level, not yet proven at scale.**
 
-- Version `0.1.0`, no tagged release yet.
-- 28 tests pass: unit tests for the router, rate limiter, and circuit breaker, plus
+- Version `0.2.0` in development.
+- Tests include unit tests for the router, rate limiter, and circuit breaker, plus
   end-to-end tests that run the real ingress server and dispatcher against in-process
   fake SMTP providers and exercise failover, rate-cap spillover, queue-hold when all
   providers are down, and dead-lettering. `ruff` and `mypy` run in CI.
@@ -687,16 +756,14 @@ SMTP", concentrating the reliability logic in one place.
 
 **Known limitations:**
 
-- **Single instance only.** SQLite plus in-process locks and concurrency counters.
-  Two instances would double-count against provider limits.
-- **No idempotency key.** A client retry after a `4xx`, or a provider timeout after
-  `DATA`, can produce a duplicate.
-- **No bounce or webhook ingestion.** Envelope-from is relayed unchanged; bounces go
-  wherever the original sender directed them.
+- **Single instance only.** Provider concurrency, configuration caches and startup
+  recovery still assume one active gateway, even with PostgreSQL.
+- **No cross-provider deduplication.** Resend and OneSignal support per-request
+  idempotency keys. A manual retry starts a new submission.
+- **No bounce or webhook ingestion.** Provider acceptance is not final delivery.
 - **Provider limits are operator-supplied.** SMTP-Switch does not read live quota
   information from provider APIs.
-- **No configuration hot-reload.** Changing the provider list needs a restart
-  (enable/disable is live).
+- **File changes require a restart.** Providers managed in the dashboard update live.
 - **API auth is the dashboard session cookie only.** No API tokens.
 
 If you run transactional email and this is interesting, trying it in a staging

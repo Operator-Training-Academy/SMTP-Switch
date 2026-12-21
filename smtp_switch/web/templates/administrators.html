@@ -1,0 +1,21 @@
+<section class="card">
+  <header><h2>Dashboard administrators</h2></header>
+  <p>Administrators have full control of routing, queued messages and accounts.</p>
+  {% for admin in admins %}
+  <div class="actions">
+    {{ admin.username }}
+    {% if admin.username == user %}<small>Signed in</small>
+    {% else %}
+    <button class="link" onclick="toggleAdmin({{ admin.id }})">{{ 'Disable' if admin.enabled else 'Enable' }}</button>
+    {% endif %}
+  </div>
+  {% endfor %}
+  <details>
+    <summary>Add administrator</summary>
+    <form id="add-admin">
+      <label>Username <input name="username" autocomplete="off" required></label>
+      <label>Password <input type="password" name="password" minlength="12" autocomplete="new-password" required></label>
+      <button class="btn">Create administrator</button>
+    </form>
+  </details>
+</section>

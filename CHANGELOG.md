@@ -5,11 +5,28 @@ All notable changes to this project are documented here. The format is based on
 follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reaches a
 tagged release.
 
-## [Unreleased]
+## 0.2.0 — unreleased
 
-Nothing yet.
+### Added
 
-## [0.1.0] — unreleased
+- Shared-network PostgreSQL by default, optional bundled PostgreSQL 18 and SQLite, offline
+  migration with verification, transactional quota locks and database diagnostics.
+
+- First-run administrator enrollment, application guides and credentials, per-application
+  quotas, routing restrictions and message filters.
+- Encrypted dashboard providers, provider discovery, connection tests, YAML import,
+  recipient accounting and monthly reset dates through the last day of the month.
+- Local demo with two SMTP sinks and a development Compose override.
+
+### Changed
+
+- Production Compose pulls from GHCR. A separate release-tag workflow smoke-tests Linux
+  AMD64 and ARM64 before publication; normal CI does not build images. Both host ports
+  default to loopback.
+- Upgrades require a persistent `SMTP_SWITCH_MASTER_KEY`. To retain file-managed
+  providers, enable the optional YAML mount. The sample is now in `docs/examples/`.
+
+## 0.1.0 — initial alpha
 
 Initial public alpha. Core functionality is in place and covered by tests; not yet
 proven at scale. See [Current project status](README.md#current-project-status).
@@ -44,6 +61,3 @@ proven at scale. See [Current project status](README.md#current-project-status).
   example.
 - GitHub Actions CI: `ruff`, `mypy`, `pytest`, image build, and a container smoke
   test.
-
-[Unreleased]: https://github.com/saderi/SMTP-Switch/compare/main...main
-[0.1.0]: https://github.com/saderi/SMTP-Switch/commits/main

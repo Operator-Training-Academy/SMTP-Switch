@@ -13,20 +13,23 @@ import contextlib
 import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from uuid import uuid4
 
 from sqlalchemy import delete, func, select, update
 
 from smtp_switch.config import Settings
 from smtp_switch.db.models import (
     DeliveryAttempt,
+    Handoff,
     Message,
     MessageStatus,
+    SubmissionPolicy,
 )
 from smtp_switch.db.session import session_scope
 from smtp_switch.dispatch import sender
-from smtp_switch.dispatch.health import CircuitBreaker
+from smtp_switch.dispatch.health import CircuitBreaker, health_key
 from smtp_switch.dispatch.rate_limiter import RateLimiter
-from smtp_switch.dispatch.router import Router
+from smtp_switch.dispatch.router import RouteDecision, Router
 from smtp_switch.ingress.server import SpoolWriter
 from smtp_switch.logging_setup import get_logger
 from smtp_switch.metrics import (
@@ -39,11 +42,12 @@ from smtp_switch.metrics import (
     PROVIDER_INFLIGHT,
     QUEUE_DEPTH,
 )
+from smtp_switch.providers import http
 from smtp_switch.util import backoff_delay, utcnow
 
 log = get_logger("dispatch.worker")
 
-_TERMINAL = {MessageStatus.SENT, MessageStatus.DEADLETTER}
+_TERMINAL = {MessageStatus.SENT, MessageStatus.DEADLETTER, MessageStatus.UNCERTAIN}
 
 
 class Dispatcher:
@@ -51,7 +55,7 @@ class Dispatcher:
         self.settings = settings
         self.registry = registry
         self.breaker = breaker
-        self.rate_limiter = RateLimiter(settings)
+        self.rate_limiter = RateLimiter(settings, registry)
         self.router = Router(registry, self.rate_limiter, breaker)
         self.spool = SpoolWriter(settings.dispatch.spool_dir)
         self._queue: asyncio.Queue[int] = asyncio.Queue(
@@ -91,6 +95,7 @@ class Dispatcher:
 
     async def _recover_orphans(self) -> None:
         async with session_scope() as db:
+            await self._hold_pending(db)
             result = await db.execute(
                 update(Message)
                 .where(Message.status == MessageStatus.SENDING)
@@ -125,11 +130,14 @@ class Dispatcher:
             ids = (
                 await db.execute(
                     select(Message.id)
+                    .outerjoin(SubmissionPolicy, SubmissionPolicy.message_id == Message.id)
                     .where(
                         Message.status == MessageStatus.QUEUED,
                         Message.next_attempt_at <= now,
                     )
-                    .order_by(Message.next_attempt_at, Message.id)
+                    .order_by(func.coalesce(SubmissionPolicy.priority, 100),
+                              Message.next_attempt_at, Message.id)
+                    .with_for_update(of=Message, skip_locked=True)
                     .limit(limit)
                 )
             ).scalars().all()
@@ -161,9 +169,23 @@ class Dispatcher:
             finally:
                 self._queue.task_done()
 
+    async def _hold_pending(self, db, message_id: int | None = None):
+        pending = select(DeliveryAttempt.message_id).where(DeliveryAttempt.result == "pending")
+        if message_id is not None:
+            pending = pending.where(DeliveryAttempt.message_id == message_id)
+        await db.execute(update(Message).where(
+            Message.id.in_(pending), Message.status == MessageStatus.SENDING
+        ).values(status=MessageStatus.UNCERTAIN, claimed_at=None,
+                 last_error="Interrupted during handoff; check provider before retrying"))
+        stmt = update(DeliveryAttempt).where(DeliveryAttempt.result == "pending")
+        if message_id is not None:
+            stmt = stmt.where(DeliveryAttempt.message_id == message_id)
+        await db.execute(stmt.values(result=sender.UNCERTAIN, finished_at=utcnow()))
+
     async def _requeue_now(self, message_id: int) -> None:
         with contextlib.suppress(Exception):
             async with session_scope() as db:
+                await self._hold_pending(db, message_id)
                 await db.execute(
                     update(Message)
                     .where(Message.id == message_id, Message.status == MessageStatus.SENDING)
@@ -177,6 +199,8 @@ class Dispatcher:
             if msg is None or msg.status in _TERMINAL:
                 return
             snapshot = _MsgSnapshot.from_row(msg)
+            policy = await db.get(SubmissionPolicy, message_id)
+            allowed = frozenset(policy.providers) if policy else frozenset()
 
         retry = self.settings.dispatch.retry
         age = utcnow() - snapshot.received_at
@@ -200,58 +224,40 @@ class Dispatcher:
         last_code: int | None = None
 
         for _ in range(self.settings.dispatch.failover_per_tick):
-            decision = await self.router.select(exclude=frozenset(tried))
+            decision = await self.router.select(
+                exclude=frozenset(tried), recipients=len(snapshot.rcpt_to), allowed=allowed
+            )
             if decision is None:
                 break
             provider = decision.provider
             tried.add(provider)
             made_attempt = True
-            attempt_no = snapshot.attempts + len(tried)
-
-            attempt_started = utcnow()
-            result = await sender.relay(
-                self.registry.get(provider),
-                mail_from=snapshot.from_addr,
-                rcpt_tos=snapshot.rcpt_to,
-                raw_message=raw,
-            )
-            await self._record_attempt(
-                message_id, attempt_no, provider, attempt_started, result
-            )
+            result = await self._deliver(decision, snapshot, raw)
             last_error = result.detail
             last_code = result.smtp_code
 
             if result.ok:
-                await self.rate_limiter.commit(decision.reservation)
-                await self.breaker.record_success(provider)
-                await self._mark_sent(message_id, provider, snapshot.claimed_at)
                 MESSAGES_SENT.labels(provider=provider).inc()
                 DISPATCH_LATENCY.observe(time.monotonic() - started)
-                log.info("message_sent", message_id=message_id, provider=provider,
-                         attempt=attempt_no)
+                log.info("message_sent", message_id=message_id, provider=provider)
                 return
 
             MESSAGES_FAILED.labels(provider=provider, result=result.classification).inc()
 
+            if result.classification in (sender.UNCERTAIN, sender.REJECTED):
+                return  # Terminal outcome was persisted atomically with the attempt.
             if result.classification == sender.CONNECT_ERROR:
                 saw_connect = True
-                await self.rate_limiter.release(decision.reservation)
-                await self.breaker.record_failure(provider, error=result.detail)
-            elif result.classification == sender.TRANSIENT:
-                saw_transient = True
-                await self.rate_limiter.commit(decision.reservation)
-                await self.breaker.record_failure(provider, error=result.detail)
-            else:  # PERMANENT
+            elif result.classification in (sender.PERMANENT, sender.INCOMPATIBLE):
                 saw_permanent = True
-                await self.rate_limiter.commit(decision.reservation)
-                # The provider is healthy; the message was rejected.
-                await self.breaker.record_success(provider)
+            else:
+                saw_transient = True
 
         await self._handle_no_success(
             message_id,
             snapshot,
             made_attempt=made_attempt,
-            tried=tried,
+            tried=tried, allowed=allowed,
             saw_transient=saw_transient,
             saw_connect=saw_connect,
             saw_permanent=saw_permanent,
@@ -266,6 +272,7 @@ class Dispatcher:
         *,
         made_attempt: bool,
         tried: set[str],
+        allowed: frozenset[str],
         saw_transient: bool,
         saw_connect: bool,
         saw_permanent: bool,
@@ -283,6 +290,8 @@ class Dispatcher:
             return
 
         all_candidates = set(self.router.candidate_names())
+        if allowed:
+            all_candidates.intersection_update(allowed)
         exhausted = all_candidates.issubset(tried)
         only_permanent = saw_permanent and not saw_transient and not saw_connect
 
@@ -312,36 +321,95 @@ class Dispatcher:
                  retry_in_s=round(delay, 1), tried=sorted(tried))
 
     # ------------------------------------------------------------------ db writes
-    async def _record_attempt(
-        self, message_id: int, attempt_no: int, provider: str,
-        started_at, result: sender.RelayResult,
-    ) -> None:
-        async with session_scope() as db:
-            db.add(
-                DeliveryAttempt(
-                    message_id=message_id,
-                    attempt_no=attempt_no,
-                    provider=provider,
-                    started_at=started_at,
-                    finished_at=utcnow(),
-                    result=result.classification,
-                    smtp_code=result.smtp_code,
-                    error=result.detail,
-                )
-            )
+    async def _deliver(self, decision: RouteDecision, msg: _MsgSnapshot,
+                       raw: bytes) -> sender.RelayResult:
+        cfg = decision.config
+        # A connection or authentication failure does not consume another reservation.
+        consume = False
+        last = sender.RelayResult(sender.TRANSIENT, None, "No available transport", False)
+        try:
+            for method in decision.transports:
+                if (self.registry.get(cfg.name) is not cfg or not self.registry.is_enabled(cfg.name)
+                        or self.breaker.cooling(cfg.name)):
+                    break
+                key = health_key(cfg.name, method)
+                body = None
+                label = method
+                if method == "api":
+                    assert cfg.api
+                    label = cfg.api.adapter
+                    body = await asyncio.to_thread(
+                        http.payload, cfg.api, raw, msg.from_addr, msg.rcpt_to
+                    )
+                    if body is None:
+                        last = sender.RelayResult(sender.INCOMPATIBLE, None,
+                                                  "Message requires SMTP", False)
+                        continue
+                if not await self.breaker.begin_probe(key):
+                    continue
+                token = str(uuid4())
+                attempt = await self._begin_attempt(msg.id, cfg.name, label, token)
+                # Until we have an explicit outcome, assume the upstream could accept it.
+                consume = True
+                if body is not None:
+                    assert cfg.api
+                    last = await http.send(cfg.api, body, token)
+                else:
+                    last = await sender.relay(
+                        cfg, mail_from=msg.from_addr, rcpt_tos=msg.rcpt_to, raw_message=raw,
+                        public_only=(cfg.name in self.registry.managed
+                                     and not self.settings.web.allow_private_relays),
+                    )
+                consume = last.reached_provider
+                await self._finish_attempt(attempt, last)
+                if last.retry_after:
+                    await self.breaker.cool(cfg.name, last.retry_after)
+                if last.classification in (sender.SENT, sender.PERMANENT, sender.REJECTED):
+                    await self.breaker.record_success(key)
+                else:
+                    await self.breaker.record_failure(key, error=last.detail)
+                if last.classification not in (sender.CONNECT_ERROR, sender.AUTH_ERROR):
+                    break
+            return last
+        finally:
+            finish = self.rate_limiter.commit if consume else self.rate_limiter.release
+            await finish(decision.reservation)
 
-    async def _mark_sent(self, message_id: int, provider: str, claimed_at) -> None:
+    async def _begin_attempt(self, message_id, provider, label, token) -> DeliveryAttempt:
         async with session_scope() as db:
-            await db.execute(
-                update(Message)
-                .where(Message.id == message_id)
-                .values(
-                    status=MessageStatus.SENT,
-                    provider_used=provider,
-                    sent_at=utcnow(),
-                    last_error=None,
-                )
-            )
+            number = await db.scalar(select(func.max(DeliveryAttempt.attempt_no)).where(
+                DeliveryAttempt.message_id == message_id))
+            attempt = DeliveryAttempt(message_id=message_id, provider=provider,
+                                      attempt_no=(number or 0) + 1, result="pending",
+                                      handoff=Handoff(transport=label, token=token))
+            db.add(attempt)
+            await db.execute(update(Message).where(Message.id == message_id).values(
+                provider_used=provider))
+        return attempt
+
+    async def _finish_attempt(self, attempt: DeliveryAttempt, result: sender.RelayResult):
+        async with session_scope() as db:
+            db.add(attempt)
+            attempt.result = result.classification
+            attempt.finished_at = utcnow()
+            attempt.smtp_code = result.smtp_code
+            attempt.error = result.detail
+            assert attempt.handoff
+            attempt.handoff.http_status = result.http_status
+            attempt.handoff.remote_id = result.remote_id
+            status = {sender.SENT: MessageStatus.SENT, sender.REJECTED: MessageStatus.DEADLETTER,
+                      sender.UNCERTAIN: MessageStatus.UNCERTAIN}.get(result.classification)
+            if status:
+                await db.execute(update(Message).where(Message.id == attempt.message_id).values(
+                    status=status, provider_used=attempt.provider, claimed_at=None,
+                    sent_at=utcnow() if result.ok else None,
+                    last_error=None if result.ok else result.detail,
+                ))
+            else:
+                await db.execute(update(Message).where(Message.id == attempt.message_id).values(
+                    provider_used=None))
+        if result.classification == sender.REJECTED:
+            MESSAGES_DEADLETTERED.labels(reason="rejected").inc()
 
     async def _reschedule(
         self, message_id: int, delay_seconds: float, *, last_error: str | None,
@@ -397,20 +465,22 @@ class Dispatcher:
                     select(Message.status, func.count()).group_by(Message.status)
                 )
             ).all()
-        by_status = dict.fromkeys(("queued", "sending", "sent", "deadletter"), 0)
+        by_status = dict.fromkeys(("queued", "sending", "sent", "deadletter", "uncertain"), 0)
         for status, count in rows:
             by_status[str(status)] = count
         for status, count in by_status.items():
             QUEUE_DEPTH.labels(status=status).set(count)
 
         for cfg in self.registry.all():
+            available = any(self.breaker.is_available(health_key(cfg.name, t))
+                            for t in cfg.transport.split("_"))
             PROVIDER_HEALTHY.labels(provider=cfg.name).set(
-                1 if self.breaker.is_available(cfg.name) else 0
+                int(available and not self.breaker.cooling(cfg.name))
             )
             PROVIDER_INFLIGHT.labels(provider=cfg.name).set(
                 self.rate_limiter.inflight(cfg.name)
             )
-            check = await self.rate_limiter.check(cfg.name)
+            check = await self.rate_limiter.check(cfg.name, config=cfg)
             for window, room in (check.headroom or {}).items():
                 PROVIDER_HEADROOM.labels(provider=cfg.name, window=window).set(room)
 

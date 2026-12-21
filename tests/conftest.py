@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import os
 import tempfile
+import uuid
 from pathlib import Path
 
+import asyncpg
 import pytest_asyncio
+from sqlalchemy.engine import make_url
 
 from smtp_switch.config import (
     DispatchConfig,
@@ -33,7 +37,7 @@ def make_settings(tmp: Path, providers: list[ProviderConfig] | None = None) -> S
             no_capacity_backoff_seconds=1,
         ),
         providers=providers or [],
-        database={"url": f"sqlite+aiosqlite:///{tmp}/switch.db"},
+        database={"url": os.getenv("SWITCH_TEST_URL", f"sqlite+aiosqlite:///{tmp}/switch.db")},
         logging={"level": "WARNING", "json": True},
     )
 
@@ -50,9 +54,22 @@ def provider(
 
 
 @pytest_asyncio.fixture
-async def tmp_path_dir():
-    d = Path(tempfile.mkdtemp(prefix="smtpswitch-test-"))
-    yield d
+async def tmp_path_dir(monkeypatch):
+    with tempfile.TemporaryDirectory(prefix="smtpswitch-test-") as tmp:
+        base = os.getenv("TEST_POSTGRES_URL")
+        if not base:
+            yield Path(tmp)
+            return
+        admin = await asyncpg.connect(base)
+        name = f"test_{uuid.uuid4().hex}"
+        try:
+            await admin.execute(f'CREATE DATABASE "{name}"')
+            url = make_url(base).set(database=name, drivername="postgresql+asyncpg")
+            monkeypatch.setenv("SWITCH_TEST_URL", url.render_as_string(hide_password=False))
+            yield Path(tmp)
+        finally:
+            await admin.execute(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
+            await admin.close()
 
 
 @pytest_asyncio.fixture
@@ -64,7 +81,6 @@ async def settings(tmp_path_dir):
 
 @pytest_asyncio.fixture
 async def db(settings):
-    db_session.init_engine(settings)
-    await db_session.create_all()
+    await db_session.prepare(settings)
     yield db_session
     await db_session.dispose_engine()

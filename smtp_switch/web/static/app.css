@@ -48,6 +48,11 @@ table.kv td { padding: 6px 0; }
 .bar > em { position: relative; font-style: normal; font-size: 11px; padding: 0 6px;
   line-height: 20px; color: var(--text); }
 
+.quota { margin: 12px 0; font-variant-numeric: tabular-nums; }
+.quota-label { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 2px 12px; }
+.quota .bar { height: 10px; margin: 5px 0; }
+.quota .bar > span { background: var(--accent); }
+
 .card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
   padding: 16px; margin: 14px 0; }
 .card header { display: flex; align-items: center; gap: 10px; }
@@ -62,10 +67,46 @@ table.kv td { padding: 6px 0; }
 button.link { background: none; border: none; color: var(--accent); padding: 0; }
 
 form.filters, form.login label, .card label { display: block; margin: 8px 0; }
-form.filters { display: flex; gap: 8px; }
+form.filters { display: flex; gap: 8px; flex-wrap: wrap; }
 input, select { background: #10131a; border: 1px solid var(--line); color: var(--text);
   border-radius: 7px; padding: 6px 9px; font: inherit; }
 .card label input { display: block; width: 100%; max-width: 360px; margin-top: 3px; }
 .login { max-width: 320px; margin-top: 40px; }
 .error { color: var(--err); }
 .pager { margin-top: 14px; display: flex; gap: 18px; }
+.btn.primary { color: #0a1626; background: var(--accent); font-weight: 600; }
+dialog { padding: 0; width: min(660px, 96vw); max-height: 92dvh; color: var(--text);
+  border: 1px solid var(--line); background: var(--panel); border-radius: 14px; }
+dialog::backdrop { background: #030712bb; }
+dialog .editor { padding: 20px 24px 0; }
+.editor header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; }
+.editor h2 { font-size: 19px; margin: 0; }
+.editor h3 { margin: 16px 0 4px; font-size: 15px; border-top: 1px solid var(--line); padding-top: 14px; }
+.editor label:not([hidden]) { display: block; margin: 6px 0; font-size: 13px; }
+.editor label input:not([type=checkbox]), .editor select { display: block; width: 100%; max-width: none; margin-top: 4px; }
+.editor summary { color: var(--accent); cursor: pointer; margin: 10px 0; }
+.fields { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(210px,100%),1fr)); gap: 2px 16px; }
+.editor footer { background: var(--panel); border-top: 1px solid var(--line); position: sticky; bottom: 0; padding: 10px 0 16px; }
+.editor footer .actions { justify-content: flex-end; }
+#presets .btn { font-size: 12px; padding: 4px 8px; }
+#provider-hint { color: var(--accent); }
+#discovery-results:not(:empty) { margin-top: 12px; background: var(--bg); padding: 12px;
+  border: 1px solid var(--line); border-radius: 8px; overflow-wrap: anywhere; }
+#discovery-results p { margin: 8px 0; font-weight: 600; }
+button:disabled, input:disabled { opacity: .6; cursor: default; }
+.editor fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
+.connection, .app-grid { display: grid; gap: 14px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 360px), 1fr)); }
+.connection { grid-template-columns: repeat(auto-fit, minmax(min(100%, 175px), 1fr)); }
+.connection div { border-radius: 8px; background: var(--bg); padding: 12px; overflow-wrap: anywhere; }
+.connection small { display: block; margin-bottom: 4px; }
+.app-card { margin: 0; overflow-wrap: anywhere; }
+#guide-values > div { display: grid; grid-template-columns: 1fr 1.4fr auto; align-items: center;
+  gap: 12px; border-bottom: 1px solid var(--line); padding: 10px 0; overflow-wrap: anywhere; }
+#guide-values button { margin-left: 8px; }
+#password-note { color: var(--warn); }
+.card header { flex-wrap: wrap; overflow-wrap: anywhere; }
+@media (max-width:760px) {
+  .topbar { flex-wrap: wrap; gap: 10px; }
+  .topbar nav { order: 2; width: 100%; flex-wrap: wrap; }
+  main { padding: 12px; overflow-x: auto; }
+}

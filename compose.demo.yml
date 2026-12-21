@@ -1,0 +1,39 @@
+name: smtp-switch-demo
+services:
+  postgres:
+    image: postgres:18-alpine
+    network_mode: none
+    # Demo only: an isolated Unix socket, no TCP listener or host port.
+    environment:
+      POSTGRES_HOST_AUTH_METHOD: trust
+      POSTGRES_DB: smtp_switch
+    command: ["postgres", "-c", "listen_addresses="]
+    volumes:
+      - demo_pg:/var/lib/postgresql
+      - demo_socket:/var/run/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "test $$(head -1 $$PGDATA/postmaster.pid) = 1 && pg_isready -U postgres -d smtp_switch"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+  dashboard:
+    depends_on:
+      postgres:
+        condition: service_healthy
+    build:
+      context: .
+      target: demo
+    # Linux local demo: all four listeners bind only to 127.0.0.1.
+    network_mode: host
+    user: "${DEMO_UID:-1000}:${DEMO_GID:-1000}"
+    environment:
+      DEMO_DATABASE_URL: postgresql+asyncpg://postgres@/smtp_switch?host=/var/run/postgresql
+      DEMO_ROOT: "${PWD}/data/local"
+    volumes:
+      - demo_socket:/var/run/postgresql:ro
+      - "./data/local:${PWD}/data/local:Z"
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+volumes:
+  demo_pg:
+  demo_socket:

@@ -7,8 +7,10 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import delete, select
 
-from smtp_switch.db.models import Account, Message, MessageStatus
+from smtp_switch.applications import ApplicationOptions, new_profile
+from smtp_switch.db.models import Account, ApplicationProfile, Message, MessageStatus
 from smtp_switch.db.session import session_scope
+from smtp_switch.dispatch.health import health_key
 from smtp_switch.ingress.server import SpoolWriter
 from smtp_switch.logging_setup import get_logger
 from smtp_switch.security import hash_password
@@ -39,6 +41,7 @@ async def login(request: Request, body: LoginBody) -> JSONResponse:
     resp = JSONResponse({"ok": True, "username": username})
     resp.set_cookie(
         COOKIE_NAME, token, httponly=True, samesite="lax",
+        secure=bool(_ctx(request).settings.web.public_origin) or request.url.scheme == "https",
         max_age=request.app.state.sessions.ttl,
     )
     return resp
@@ -67,12 +70,15 @@ async def overview(request: Request, user: str = Depends(require_user)) -> dict:
 async def messages(
     status: str | None = None,
     q: str | None = None,
+    application: str | None = None,
+    provider: str | None = None,
     limit: int = 50,
     offset: int = 0,
     user: str = Depends(require_user),
 ) -> dict:
     rows = await queries.list_messages(
-        status=status, q=q, limit=min(limit, 200), offset=offset
+        status=status, q=q, limit=min(limit, 200), offset=offset,
+        application=application, provider=provider,
     )
     return {"messages": [_msg_dict(m) for m in rows]}
 
@@ -91,6 +97,10 @@ async def message_detail(message_id: int, user: str = Depends(require_user)) -> 
                 "provider": a.provider,
                 "result": a.result,
                 "smtp_code": a.smtp_code,
+                "transport": a.handoff.transport if a.handoff else "smtp",
+                "http_status": a.handoff.http_status if a.handoff else None,
+                "remote_id": a.handoff.remote_id if a.handoff else None,
+                "submission_id": a.handoff.token if a.handoff else None,
                 "error": a.error,
                 "started_at": _iso(a.started_at),
                 "finished_at": _iso(a.finished_at),
@@ -136,9 +146,30 @@ async def requeue(
         msg.attempts = 0
         msg.next_attempt_at = utcnow()
         msg.last_error = None
+        msg.provider_used = None
+        msg.sent_at = None
         msg.claimed_at = None
     _ctx(request).dispatcher.notify_new_message()
     log.info("message_requeued_via_api", message_id=message_id, by=user)
+    return {"ok": True}
+
+
+@router.post("/messages/{message_id}/resolve/{outcome}")
+async def resolve(
+    request: Request, message_id: int, outcome: str, user: str = Depends(require_user)
+):
+    async with session_scope() as db:
+        msg = await db.get(Message, message_id, with_for_update=True)
+        if not msg or msg.status != MessageStatus.UNCERTAIN or outcome not in {"sent", "retry"}:
+            raise HTTPException(409, "Expected an uncertain submission and a confirmed outcome")
+        msg.status = MessageStatus.SENT if outcome == "sent" else MessageStatus.QUEUED
+        msg.sent_at = utcnow() if outcome == "sent" else None
+        msg.next_attempt_at = utcnow()
+        msg.last_error = None
+        if outcome == "retry":
+            msg.provider_used = None
+    log.info("handoff_resolved", message_id=message_id, outcome=outcome, by=user)
+    _ctx(request).dispatcher.notify_new_message()
     return {"ok": True}
 
 
@@ -150,6 +181,8 @@ async def delete_message(
         msg = await db.get(Message, message_id)
         if msg is None:
             raise HTTPException(status_code=404, detail="not found")
+        if msg.status == MessageStatus.SENDING:
+            raise HTTPException(409, "Delivery in progress")
         spool_path = msg.spool_path
         await db.delete(msg)
     SpoolWriter(_ctx(request).settings.dispatch.spool_dir).delete(spool_path)
@@ -175,7 +208,8 @@ async def disable_provider(
 async def _set_provider_enabled(request: Request, name: str, enabled: bool, user: str) -> dict:
     ctx = _ctx(request)
     try:
-        await ctx.registry.set_enabled(name, enabled, note=f"set by {user}")
+        async with ctx.registry.lock:
+            await ctx.registry.set_enabled(name, enabled, note=f"set by {user}")
     except KeyError:
         raise HTTPException(status_code=404, detail="unknown provider") from None
     return {"ok": True, "provider": name, "enabled": enabled}
@@ -188,56 +222,77 @@ async def reset_breaker(
     ctx = _ctx(request)
     if ctx.registry.get(name) is None:
         raise HTTPException(status_code=404, detail="unknown provider")
-    await ctx.breaker.record_success(name)
+    for method in ctx.registry.get(name).transport.split("_"):
+        await ctx.breaker.record_success(health_key(name, method))
     log.info("breaker_reset_via_api", provider=name, by=user)
     return {"ok": True}
 
 
 # ----------------------------------------------------------------- accounts
-class AccountBody(BaseModel):
+class ProfileBody(BaseModel):
+    description: str | None = Field(default=None, max_length=512)
+    options: ApplicationOptions = Field(default_factory=ApplicationOptions)
+    priority: int = Field(default=100, ge=1, le=1000)
+    enabled: bool = True
+
+    def check_providers(self, request: Request) -> None:
+        if any(not _ctx(request).registry.get(p) for p in self.options.providers):
+            raise HTTPException(422, "Unknown provider ID. Check provider restrictions.")
+
+
+class AccountBody(ProfileBody):
     username: str = Field(min_length=1, max_length=255)
     password: str = Field(min_length=8)
-    description: str | None = None
 
 
 @router.get("/accounts")
 async def list_accounts(request: Request, user: str = Depends(require_user)) -> dict:
-    async with session_scope() as db:
-        rows = (await db.execute(select(Account).order_by(Account.username))).scalars().all()
-        return {
-            "accounts": [
-                {
-                    "id": a.id,
-                    "username": a.username,
-                    "description": a.description,
-                    "enabled": a.enabled,
-                    "created_at": _iso(a.created_at),
-                    "last_used_at": _iso(a.last_used_at),
-                }
-                for a in rows
-            ]
-        }
+    rows = await queries.applications(_ctx(request))
+    for row in rows:
+        for key in ("created_at", "last_used_at"):
+            row[key] = _iso(row[key])
+    return {"accounts": rows}
 
 
 @router.post("/accounts")
 async def create_account(
     request: Request, body: AccountBody, user: str = Depends(require_user)
 ) -> dict:
+    body.check_providers(request)
     async with session_scope() as db:
         exists = (
             await db.execute(select(Account).where(Account.username == body.username))
         ).scalar_one_or_none()
         if exists is not None:
             raise HTTPException(status_code=409, detail="username already exists")
-        db.add(
-            Account(
-                username=body.username,
-                password_hash=hash_password(body.password),
-                description=body.description,
-            )
-        )
+        acct = Account(username=body.username, password_hash=hash_password(body.password),
+                       description=body.description, enabled=body.enabled)
+        db.add(acct)
+        await db.flush()
+        db.add(ApplicationProfile(account_id=acct.id, options=body.options.model_dump(),
+                                  priority=body.priority))
     await _refresh_accounts(request)
     log.info("account_created_via_api", username=body.username, by=user)
+    return {"ok": True, "id": acct.id}
+
+
+@router.put("/accounts/{account_id}")
+async def edit_application(
+    request: Request, account_id: int, body: ProfileBody, user: str = Depends(require_user)
+) -> dict:
+    body.check_providers(request)
+    async with session_scope() as db:
+        acct = await db.get(Account, account_id)
+        if not acct:
+            raise HTTPException(404, "Unknown application")
+        profile = await db.get(ApplicationProfile, account_id)
+        if not profile:
+            profile = await new_profile(db, acct, utcnow())
+        profile.options = body.options.model_dump()
+        profile.priority = body.priority
+        acct.description = body.description
+        acct.enabled = body.enabled
+    await _refresh_accounts(request)
     return {"ok": True}
 
 

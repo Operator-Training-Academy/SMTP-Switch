@@ -17,6 +17,16 @@ concurrency:
 jobs:
   test:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_PASSWORD: local-ci-only
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s
+          --health-timeout 4s --health-retries 12
     timeout-minutes: 15
     permissions:
       contents: read
@@ -42,74 +52,25 @@ jobs:
       - name: Type-check (mypy)
         run: mypy smtp_switch
 
-      - name: Tests
+      - name: SQLite tests
         run: pytest -q
 
-  docker:
-    needs: test
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    permissions:
-      contents: read
-      packages: write        # push to GitHub Container Registry
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - uses: docker/setup-buildx-action@37fe631027851001ddb9b187196cc803df7f5f0e # v4.3.0
-
-      # Push only on branch/tag builds, not PRs (incl. from forks).
-      - name: Log in to GHCR
-        if: github.event_name != 'pull_request'
-        uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - id: meta
-        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
-        with:
-          images: ghcr.io/${{ github.repository }}
-          tags: |
-            type=ref,event=branch
-            type=ref,event=pr
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-            type=sha,format=short
-            type=raw,value=latest,enable={{is_default_branch}}
-
-      - id: build
-        uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a # v7.3.0
-        with:
-          context: .
-          # PRs: load into the local daemon so the smoke test can run it.
-          # Trusted refs: push to GHCR with provenance + SBOM attestations
-          # (the two exporters are mutually exclusive, hence the conditionals).
-          load: ${{ github.event_name == 'pull_request' }}
-          push: ${{ github.event_name != 'pull_request' }}
-          provenance: ${{ github.event_name != 'pull_request' }}
-          sbom: ${{ github.event_name != 'pull_request' }}
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
-
-      # Fail the job if the built image can't come up and serve /healthz.
-      # Runs on PRs too (image is loaded locally) and on pushes (pulled from GHCR).
-      - name: Smoke test image
+      - name: PostgreSQL tests and SQLite migration
         env:
-          TAGS: ${{ steps.meta.outputs.tags }}
+          TEST_POSTGRES_URL: postgresql://postgres:local-ci-only@127.0.0.1:5432/postgres
+        run: pytest -q
+
+      - name: Validate deployment and development Compose files
+        env:
+          SMTP_SWITCH_WEB__SESSION_SECRET: ci-validation
+          SMTP_SWITCH_MASTER_KEY: ci-validation
+          POSTGRES_PASSWORD: ci-validation
+          POSTGRES_HOST: ci-postgres
+          POSTGRES_NETWORK: ci-shared-network
         run: |
-          set -euo pipefail
-          IMAGE=${TAGS%%$'\n'*}
-          trap 'rc=$?; [ "$rc" -eq 0 ] || docker logs sw || true; docker rm -f sw >/dev/null 2>&1 || true; exit "$rc"' EXIT
-          docker run -d --name sw -p 8080:8080 \
-            -e SMTP_SWITCH_WEB__SESSION_SECRET=ci-smoke-secret "$IMAGE"
-          for _ in $(seq 1 20); do
-            curl -fsS http://127.0.0.1:8080/healthz && exit 0
-            sleep 1
-          done
-          echo "healthz did not become ready in time" >&2
-          exit 1
+          docker compose config --quiet
+          docker compose -f docker-compose.yml -f compose.dev.yml config --quiet
+          docker compose -f docker-compose.yml -f compose.proxy.yml config --quiet
+          docker compose -f docker-compose.yml -f compose.proxy.yml -f compose.smtp-network.yml -f compose.ports.yml -f compose.tls.yml config --quiet
+          docker compose -f compose.demo.yml config --quiet
+          docker compose -f compose.sqlite.yml -f compose.ports.yml config --quiet

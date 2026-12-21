@@ -19,7 +19,7 @@ Closes #
 - [ ] `mypy smtp_switch` clean
 - [ ] Added/updated tests for the behavior change
 - [ ] Database schema change includes an Alembic revision (or N/A)
-- [ ] Docs updated (README / config.example.yaml / CHANGELOG) (or N/A)
+- [ ] Docs updated (README / docs/examples/config.example.yaml / CHANGELOG) (or N/A)
 
 ## Notes for reviewers
 

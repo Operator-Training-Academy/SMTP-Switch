@@ -1,0 +1,9 @@
+# Use a separate development database in .env.dev on a shared Docker network.
+# docker compose --env-file .env.dev -p smtp-switch-dev -f docker-compose.yml -f compose.dev.yml up -d --build
+services:
+  smtp-switch:
+    image: smtp-switch:dev
+    pull_policy: build
+    build:
+      context: .
+      target: runtime

@@ -10,6 +10,7 @@ import argparse
 import asyncio
 import secrets
 import sys
+from pathlib import Path
 
 from sqlalchemy import select
 
@@ -163,15 +164,22 @@ def _build_parser() -> argparse.ArgumentParser:
     pw_flags(u_pw)
     u_pw.set_defaults(func=_user_passwd)
 
+    database = sub.add_parser("database", help="offline database maintenance")
+    migrate = database.add_subparsers(dest="action", required=True).add_parser("migrate")
+    migrate.add_argument("--from-sqlite", type=Path, required=True)
     return p
 
 
 async def _main_async(args) -> None:
     settings = load_settings(args.config)
-    db_session.init_engine(settings)
-    if settings.database.auto_create:
-        await db_session.create_all()
     try:
+        await db_session.prepare(settings)
+        if args.group == "database":
+            from smtp_switch.db.import_sqlite import import_sqlite
+
+            counts = await import_sqlite(args.from_sqlite, settings.dispatch.spool_dir)
+            print("Verified import:", counts)
+            return
         await args.func(args)
     finally:
         await db_session.dispose_engine()

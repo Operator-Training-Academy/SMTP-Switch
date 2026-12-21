@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import ipaddress
+import time
 from dataclasses import dataclass
 from typing import Any
 
@@ -54,6 +55,10 @@ class AccountStore:
 
     def __init__(self) -> None:
         self._by_name: dict[str, _CachedAccount] = {}
+        self._failures: dict[str, float] = {}
+
+    def recent_failure(self, username: str) -> bool:
+        return time.monotonic() < self._failures.get(username, 0)
 
     async def refresh(self) -> None:
         async with session_scope() as db:
@@ -68,7 +73,9 @@ class AccountStore:
         if acct is None or not acct.enabled:
             return None
         if not verify_password(acct.password_hash, password):
+            self._failures[username] = time.monotonic() + 900
             return None
+        self._failures.pop(username, None)
         self._schedule_touch(acct.id, password if needs_rehash(acct.password_hash) else None)
         return username
 

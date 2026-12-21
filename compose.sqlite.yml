@@ -1,0 +1,22 @@
+# Standalone lightweight deployment with the original /data volume.
+services:
+  smtp-switch:
+    image: ghcr.io/operator-training-academy/smtp-switch:${SMTP_SWITCH_VERSION:-latest}
+    restart: unless-stopped
+    networks:
+      default: {}
+    environment:
+      SMTP_SWITCH_INGRESS__PORT: ${SMTP_PORT:-2525}
+      SMTP_SWITCH_INGRESS__HOSTNAME: ${SMTP_HOSTNAME:-smtp-switch}
+      SMTP_SWITCH_INGRESS__REQUIRE_AUTH: "true"
+      SMTP_SWITCH_INGRESS__ALLOWED_IPS: '${SMTP_ALLOWED_IPS:-["127.0.0.1/32","::1/128"]}'
+      SMTP_SWITCH_INGRESS__PUBLIC_HOST: ${SMTP_EXTERNAL_HOST:-}
+      SMTP_SWITCH_WEB__PUBLIC_ORIGIN: ${WEB_PUBLIC_ORIGIN:-}
+      SMTP_SWITCH_WEB__SESSION_SECRET: "${SMTP_SWITCH_WEB__SESSION_SECRET:?Required}"
+      SMTP_SWITCH_MASTER_KEY: "${SMTP_SWITCH_MASTER_KEY:?Required}"
+      SMTP_SWITCH_DATABASE__URL: sqlite+aiosqlite:////data/smtp_switch.db
+    volumes:
+      - smtp_switch_data:/data
+    stop_grace_period: 30s
+volumes:
+  smtp_switch_data:

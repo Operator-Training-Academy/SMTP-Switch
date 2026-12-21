@@ -15,17 +15,23 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
+from hashlib import sha256
 
 from sqlalchemy import select
 
 from smtp_switch.config import CircuitBreakerConfig
-from smtp_switch.db.models import ProviderState
+from smtp_switch.db.models import ProviderCooldown, ProviderState
 from smtp_switch.db.session import session_scope
 from smtp_switch.logging_setup import get_logger
 from smtp_switch.util import utcnow
 
 log = get_logger("dispatch.health")
+
+
+def health_key(provider: str, transport: str) -> str:
+    # Preserve existing SMTP state; ':' cannot occur in a configured provider ID.
+    return provider if transport == "smtp" else ":" + sha256(provider.encode()).hexdigest()[:63]
 
 
 @dataclass
@@ -43,25 +49,40 @@ class CircuitBreaker:
     def __init__(self, cfg: CircuitBreakerConfig) -> None:
         self._cfg = cfg
         self._states: dict[str, _State] = {}
+        self.cooldowns: dict[str, datetime] = {}
 
     def _st(self, provider: str) -> _State:
         return self._states.setdefault(provider, _State())
 
     async def load(self) -> None:
         async with session_scope() as session:
+            for row in await session.scalars(select(ProviderCooldown)):
+                self.cooldowns[row.provider] = row.until
             rows = (await session.execute(select(ProviderState))).scalars().all()
             for r in rows:
                 self._states[r.provider] = _State(
                     healthy=r.healthy,
                     consecutive_failures=r.consecutive_failures,
                     opened_at=r.opened_at,
-                    half_open_probes=r.half_open_probes,
+                    half_open_probes=0,
                     last_failure_at=r.last_failure_at,
                     last_success_at=r.last_success_at,
                 )
         log.debug("circuit_breaker_loaded", providers=list(self._states))
 
     # ---------------------------------------------------------------- queries
+    def cooling(self, name: str) -> bool:
+        return self.cooldowns.get(name, datetime.min) > utcnow()
+
+    async def cool(self, name: str, seconds: int) -> None:
+        async with self._st(name).lock:
+            until = utcnow() + timedelta(seconds=seconds)
+            if seconds:
+                until = max(until, self.cooldowns.get(name, datetime.min))
+            self.cooldowns[name] = until
+            async with session_scope() as db:
+                await db.merge(ProviderCooldown(provider=name, until=until))
+
     def status(self, provider: str) -> str:
         st = self._st(provider)
         if st.healthy:

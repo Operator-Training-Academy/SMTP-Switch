@@ -15,6 +15,7 @@ from smtp_switch.dispatch.health import CircuitBreaker
 from smtp_switch.dispatch.worker import Dispatcher
 from smtp_switch.ingress.server import IngressServer
 from smtp_switch.logging_setup import configure_logging, get_logger
+from smtp_switch.preferences import load_preferences
 from smtp_switch.providers.registry import ProviderRegistry
 from smtp_switch.runtime import RuntimeContext
 
@@ -35,10 +36,9 @@ class Application:
 
     async def start(self) -> RuntimeContext:
         configure_logging(self.settings.logging)
-        db_session.init_engine(self.settings)
-        if self.settings.database.auto_create:
-            await db_session.create_all()
+        await db_session.prepare(self.settings)
 
+        await load_preferences(self.settings)
         registry = ProviderRegistry(self.settings)
         await registry.refresh_overrides()
         breaker = CircuitBreaker(self.settings.circuit_breaker)

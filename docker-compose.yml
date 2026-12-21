@@ -1,30 +1,68 @@
-# Single-node evaluation / small install.
-#
-#   1. cp config.example.yaml config.yaml   # then edit provider credentials
-#   2. cp .env.example .env                 # then set SMTP_SWITCH_WEB__SESSION_SECRET
-#   3. docker compose up -d
-#   4. docker compose exec smtp-switch smtp-switch-admin user add admin --generate
-#      docker compose exec smtp-switch smtp-switch-admin account add app1 --generate
-#
-# config.yaml must exist before `up` — an absent bind-mount source becomes a directory.
+# Set the shared Docker network, database connection and keys in .env.
+# Existing YAML installations: enable the optional config mount below before upgrading.
 
 services:
   smtp-switch:
-    build: .
-    image: smtp-switch:latest
+    # Bundled PostgreSQL only:
+    # depends_on:
+    #   postgres:
+    #     condition: service_healthy
+    image: ghcr.io/operator-training-academy/smtp-switch:${SMTP_SWITCH_VERSION:-latest}
     restart: unless-stopped
-    ports:
-      - "2525:2525"              # SMTP submission from your applications
-      - "127.0.0.1:8080:8080"    # dashboard / API / metrics — localhost only
+    expose:
+      - "${SMTP_PORT:-2525}"
+      - "8080"
     environment:
-      # Injected here rather than committed to config.yaml. Required; the
-      # container refuses to start if it is unset or empty.
+      SMTP_SWITCH_INGRESS__PORT: ${SMTP_PORT:-2525}
+      SMTP_SWITCH_INGRESS__HOSTNAME: ${SMTP_HOSTNAME:-smtp-switch}
+      SMTP_SWITCH_INGRESS__REQUIRE_AUTH: "true"
+      SMTP_SWITCH_INGRESS__ALLOWED_IPS: '${SMTP_ALLOWED_IPS:-["127.0.0.1/32","::1/128"]}'
+      SMTP_SWITCH_INGRESS__PUBLIC_HOST: ${SMTP_EXTERNAL_HOST:-}
+      SMTP_SWITCH_WEB__PUBLIC_ORIGIN: ${WEB_PUBLIC_ORIGIN:-}
+      SMTP_SWITCH_DATABASE__HOST: ${POSTGRES_HOST:-postgres}
+      SMTP_SWITCH_DATABASE__PORT: ${POSTGRES_PORT:-5432}
+      SMTP_SWITCH_DATABASE__USER: ${POSTGRES_USER:-smtp_switch}
+      SMTP_SWITCH_DATABASE__NAME: ${POSTGRES_DB:-smtp_switch}
+      SMTP_SWITCH_DATABASE__PASSWORD: ${POSTGRES_PASSWORD:?set a database password in .env}
+      SMTP_SWITCH_DATABASE__SSL_MODE: ${POSTGRES_SSL_MODE:-prefer}
+      SMTP_SWITCH_DATABASE__POOL_SIZE: ${POSTGRES_POOL_SIZE:-5}
+      SMTP_SWITCH_DATABASE__MAX_OVERFLOW: ${POSTGRES_MAX_OVERFLOW:-10}
+      SMTP_SWITCH_DATABASE__CONNECT_TIMEOUT: ${POSTGRES_CONNECT_TIMEOUT:-10}
+      SMTP_SWITCH_DATABASE__CONNECT_RETRIES: ${POSTGRES_CONNECT_RETRIES:-10}
+      # Required by Compose. Keep these stable across upgrades.
       SMTP_SWITCH_WEB__SESSION_SECRET: "${SMTP_SWITCH_WEB__SESSION_SECRET:?set a long random value in .env}"
+      SMTP_SWITCH_MASTER_KEY: "${SMTP_SWITCH_MASTER_KEY:?generate a Fernet key in .env}"
     volumes:
-      - smtp_switch_data:/data                 # SQLite database + message spool
-      - ./config.yaml:/data/config.yaml:ro     # provider list + settings
-      # - ./certs:/data/certs:ro               # cert/key if you enable ingress STARTTLS
+      - smtp_switch_data:/data                 # spool and any legacy SQLite file
+      # - ./config.yaml:/data/config.yaml:ro   # optional deployment configuration
+    networks:
+      default: {}
+      postgres_network: {}  # Remove for bundled PostgreSQL.
     stop_grace_period: 30s
 
+  # Optional bundled PostgreSQL: uncomment this service, depends_on above and
+  # postgres_data below. Remove both external network references. Use postgres:5432.
+  # postgres:
+  #   image: postgres:18-alpine
+  #   restart: unless-stopped
+  #   environment:
+  #     POSTGRES_DB: ${POSTGRES_DB:-smtp_switch}
+  #     POSTGRES_USER: ${POSTGRES_USER:-smtp_switch}
+  #     POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set a database password in .env}
+  #   volumes:
+  #     - postgres_data:/var/lib/postgresql
+  #   healthcheck:
+  #     test: ["CMD-SHELL", 'pg_isready -h 127.0.0.1 -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}"']
+  #     interval: 5s
+  #     timeout: 4s
+  #     retries: 15
+
+# Remove this networks block for bundled PostgreSQL.
+networks:
+  postgres_network:
+    external: true
+    name: ${POSTGRES_NETWORK:-postgres_network}
+
 volumes:
+  # postgres_data:
   smtp_switch_data:

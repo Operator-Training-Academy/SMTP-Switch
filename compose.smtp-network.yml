@@ -1,0 +1,12 @@
+services:
+  smtp-switch:
+    networks:
+      smtp_network:
+        aliases: ["${SMTP_HOSTNAME:-smtp-switch}"]
+    environment:
+      SMTP_SWITCH_INGRESS__DOCKER_HOST: ${SMTP_HOSTNAME:-smtp-switch}
+
+networks:
+  smtp_network:
+    external: true
+    name: ${SMTP_NETWORK:-smtp_network}

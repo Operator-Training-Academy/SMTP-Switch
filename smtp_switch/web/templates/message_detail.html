@@ -18,6 +18,11 @@
 </table>
 
 <div class="actions">
+  {% if msg.status == 'uncertain' %}
+  <p>Check the provider’s activity before resolving this handoff. Retrying an accepted message can send a duplicate.</p>
+  <button class="btn" onclick="if(confirm('Confirmed accepted by provider?')) msgAction({{ msg.id }}, 'resolve/sent')">Confirm accepted</button>
+  <button class="btn" onclick="if(confirm('Confirmed NOT accepted? This will submit again.')) msgAction({{ msg.id }}, 'resolve/retry')">Confirm not accepted &amp; retry</button>
+  {% endif %}
   <a class="btn" href="/api/messages/{{ msg.id }}/raw">Download .eml</a>
   {% if msg.status in ('deadletter', 'sent') %}
   <button class="btn" onclick="msgAction({{ msg.id }}, 'requeue')">Requeue</button>
@@ -32,9 +37,10 @@
   {% for a in attempts %}
     <tr>
       <td>{{ a.attempt_no }}</td>
-      <td>{{ a.provider or '-' }}</td>
+      <td>{{ a.provider or '-' }} · {{ a.handoff.transport|upper if a.handoff else 'SMTP' }}
+        {% if a.handoff %}<br><small>Submission: {{ a.handoff.token }}{% if a.handoff.remote_id %}<br>Provider ID: {{ a.handoff.remote_id }}{% endif %}</small>{% endif %}</td>
       <td><span class="pill {{ a.result }}">{{ a.result }}</span></td>
-      <td>{{ a.smtp_code or '' }}</td>
+      <td>{% if a.handoff and a.handoff.http_status %}HTTP {{ a.handoff.http_status }}{% else %}{{ a.smtp_code or '' }}{% endif %}</td>
       <td><small>{{ a.started_at.strftime('%H:%M:%S') if a.started_at }}</small></td>
       <td><small>{{ a.finished_at.strftime('%H:%M:%S') if a.finished_at }}</small></td>
       <td><small>{{ a.error or '' }}</small></td>
