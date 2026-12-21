@@ -20,8 +20,9 @@ tagged release.
 
 ### Changed
 
-- Production Compose pulls from GHCR. A separate release-tag workflow smoke-tests Linux
-  AMD64 and ARM64 before publication; normal CI does not build images. Both host ports
+- Production Compose pulls from GHCR. A separate release-tag workflow validates the
+  tag against source and documentation versions, smoke-tests Linux AMD64 and ARM64
+  before publication, and keeps image builds out of normal CI. Both host ports
   default to loopback.
 - Upgrades require a persistent `SMTP_SWITCH_MASTER_KEY`. To retain file-managed
   providers, enable the optional YAML mount. The sample is now in `docs/examples/`.

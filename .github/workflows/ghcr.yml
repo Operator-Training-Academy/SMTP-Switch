@@ -22,6 +22,76 @@ jobs:
         with:
           persist-credentials: false
 
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
+        with:
+          python-version: "3.12"
+
+      - name: Verify release version
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          python - <<'PY'
+          import os
+          import re
+          import tomllib
+          from pathlib import Path
+
+          tag = os.environ["RELEASE_TAG"]
+          match = re.fullmatch(
+              r"v((?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*))", tag
+          )
+          if match is None:
+              raise SystemExit(f"Release tag must be a final vMAJOR.MINOR.PATCH tag: {tag}")
+
+          version = match.group(1)
+          errors = []
+
+          def require(name: str, ok: bool, expected: str) -> None:
+              if not ok:
+                  errors.append(f"{name} must be {expected}")
+
+          pyproject_version = tomllib.loads(
+              Path("pyproject.toml").read_text(encoding="utf-8")
+          )["project"]["version"]
+          require("pyproject.toml version", pyproject_version == version, version)
+
+          source = Path("smtp_switch/__init__.py").read_text(encoding="utf-8")
+          source_match = re.search(r'^__version__\s*=\s*"([^"]+)"', source, re.MULTILINE)
+          require(
+              "smtp_switch.__version__",
+              source_match is not None and source_match.group(1) == version,
+              version,
+          )
+
+          readme = Path("README.md").read_text(encoding="utf-8")
+          require(
+              "README badge version",
+              re.search(rf"version-{re.escape(version)}(?:--dev)?-", readme) is not None,
+              version,
+          )
+          require(
+              "README status version",
+              re.search(rf"Version `{re.escape(version)}`", readme) is not None,
+              version,
+          )
+
+          changelog = Path("CHANGELOG.md").read_text(encoding="utf-8")
+          require(
+              "CHANGELOG heading",
+              re.search(
+                  rf"^## \[?{re.escape(version)}\]?(?: —| -)",
+                  changelog,
+                  re.MULTILINE,
+              )
+              is not None,
+              version,
+          )
+
+          if errors:
+              raise SystemExit("Version check failed:\n- " + "\n- ".join(errors))
+          print(f"Verified release tag {tag} against version {version}")
+          PY
+
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1
         with:
           platforms: arm64
