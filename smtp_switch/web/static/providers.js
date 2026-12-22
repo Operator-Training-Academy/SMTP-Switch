@@ -73,9 +73,16 @@ function apiField(row, label, active, required = false, editable = active) {
   if (label) element.querySelector('span')?.replaceChildren(label);
 }
 
+function adapterValue() {
+  const adapter = fields.adapter;
+  if (!adapter) return '';
+  if (typeof adapter.value === 'string') return adapter.value;
+  return adapter.selectedOptions?.[0]?.value || '';
+}
+
 function renderTransport() {
   let method = fields.transport.value;
-  const adapter = fields.adapter.value;
+  const adapter = adapterValue();
   const one = adapter === 'onesignal';
   for (const option of fields.transport.options) {
     option.disabled = option.value.includes('api') && !adapter;

@@ -28,7 +28,14 @@
     <fieldset id="api-fields" hidden disabled>
       <h3>REST API</h3>
       <div class="fields">
-        <input name="adapter" type="hidden">
+        <select name="adapter" hidden aria-hidden="true" tabindex="-1">
+          <option value=""></option>
+          {% for name, spec in api_specs.items() %}
+          <option value="{{ name }}" data-url="{{ spec.endpoint or '' }}">{{ name }}</option>
+          {% endfor %}
+          <option value="discovered"></option>
+          <option value="demo"></option>
+        </select>
         <input name="discovered_endpoint" type="hidden">
         <input name="discovered_auth" type="hidden">
         <input name="discovered_auth_header" type="hidden">
