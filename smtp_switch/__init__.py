@@ -5,4 +5,4 @@ message durably, then relays it through the best available upstream provider
 based on provider health and remaining rate/quota headroom.
 """
 
-__version__ = "0.4.0"
+__version__ = "0.4.1"

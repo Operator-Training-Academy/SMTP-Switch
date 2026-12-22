@@ -5,7 +5,15 @@ All notable changes to this project are documented here. The format is based on
 follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reaches a
 tagged release.
 
-## 0.4.0 — unreleased
+## 0.4.1 — unreleased
+
+### Fixed
+
+- Adding a provider no longer fails when the dashboard script expects an adapter
+  select. The adapter field stays hidden, and the provider script URL includes the
+  release version so a proxy cannot keep the old file.
+
+## 0.4.0
 
 ### Added
 
