@@ -117,7 +117,9 @@ async def provider_overview(ctx: RuntimeContext) -> list[dict[str, Any]]:
             "transport": " → ".join(methods).upper(),
             "methods": {t: states[t].get("status", "closed") for t in methods},
             "cooldown": ctx.breaker.cooldowns.get(cfg.name) if cooling else None,
-            "api_endpoint": ENDPOINTS[cfg.api.adapter] if cfg.api else None,
+            "api_endpoint": (cfg.api.discovered.endpoint if cfg.api and cfg.api.discovered
+                             else ENDPOINTS.get(cfg.api.adapter) if cfg.api else None),
+            "api_state": cfg.api.discovered.state if cfg.api and cfg.api.discovered else None,
             "tls_mode": mode,
             "smtp_host": f"{smtp.host}:{smtp.port}" if smtp else None,
         })

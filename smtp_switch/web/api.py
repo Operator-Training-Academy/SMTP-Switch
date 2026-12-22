@@ -209,6 +209,10 @@ async def _set_provider_enabled(request: Request, name: str, enabled: bool, user
     ctx = _ctx(request)
     try:
         async with ctx.registry.lock:
+            cfg = ctx.registry.get(name)
+            if (enabled and cfg and cfg.api and cfg.api.adapter == "discovered"
+                    and cfg.api.discovered and cfg.api.discovered.state != "approved"):
+                raise HTTPException(409, "Test and approve the discovered API before enabling it")
             await ctx.registry.set_enabled(name, enabled, note=f"set by {user}")
     except KeyError:
         raise HTTPException(status_code=404, detail="unknown provider") from None

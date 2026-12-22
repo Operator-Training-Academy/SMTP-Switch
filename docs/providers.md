@@ -17,12 +17,27 @@ records need no changes. Dashboard secrets stay encrypted with `SMTP_SWITCH_MAST
 | [AhaSend](https://ahasend.com/docs/api) | Plain text and HTML body | API key and account ID |
 | [MailerSend](https://developers.mailersend.com/api/v1/email.html) | Plain text and HTML body | Sending API token |
 | [Postmark](https://postmarkapp.com/developer/api/email-api) | Plain text and HTML body | Server API token |
-| [EmailLabs](https://docs.emaillabs.io/) | Plain text and HTML body | API key, API secret and SMTP account |
+| [EmailLabs](https://vercom.gitbook.io/emaillabs-api-docs/emails) | `content.text` / `content.html` on `POST /v2.1/email` | Application key, authorization key and SMTP account |
 | [OneSignal](https://documentation.onesignal.com/reference/email) | Single HTML body or escaped plain text | App ID, App API key and explicit consent to create subscriptions for new addresses; API only |
 
-Provider adapters are fixed to this list; the dashboard does not accept a custom API URL.
-Choose the provider's region when its account is regional. Maileroo and TurboSMTP remain
+Built-in adapters are fixed and reviewed. Choosing a preset fills its endpoint and
+shows only the credentials that adapter needs. SMTP2GO can use the global, US, EU, EEA
+or AU API host. Mailgun and Mailtrap can use their EU hosts. Mailtrap `bulk` uses the
+bulk API host; Postmark defaults to the `outbound` stream. Maileroo and TurboSMTP remain
 SMTP-only because their transactional REST submission contracts are not included here.
+
+## Unknown providers
+
+A website alone is not enough to infer an API. **Discover API from OpenAPI** reads one
+public HTTPS OpenAPI 3.x JSON document. It does not follow redirects, does not fetch
+external `$ref`s, and does not send credentials. SMTP lookup is separate and uses DNS
+SRV, Thunderbird ISPDB and provider autoconfig XML.
+
+A selected operation is an untrusted draft. Save it disabled, then use **Test API** on
+the provider card. That action asks for one recipient and sends a real email. After a
+successful test, **Approve API** records the reviewed contract. Only an approved
+contract can be enabled. Editing the endpoint, authentication or field mapping returns
+it to draft and disables it. The dashboard cannot mark a contract approved by itself.
 
 Choose **API first** or **SMTP first** for dual accounts. Use the credentials for the
 same upstream account in both sections. A single provider ID shares quotas and concurrency;

@@ -8,10 +8,12 @@
       <div class="actions" id="presets"></div>
       <div class="actions">
         <button type="button" class="link" id="custom">Custom SMTP</button>
-        <button type="button" class="link" id="discover">Discover SMTP settings</button>
+        <button type="button" class="link" id="discover">Find published SMTP settings</button>
+        <button type="button" class="link" id="discover-api">Discover API from OpenAPI</button>
       </div>
-      <small>Checks DNS, Thunderbird’s provider directory and the provider’s HTTPS configuration. Only the domain is shared.</small>
+      <small>SMTP lookup checks published settings. API lookup reads only a public OpenAPI JSON document; neither lookup sends credentials.</small>
       <div id="discovery-results" role="status"></div>
+      <div id="api-discovery-results" role="status"></div>
     </section>
     <p id="provider-hint"></p>
     <div class="fields">
@@ -26,10 +28,13 @@
     <fieldset id="api-fields" hidden disabled>
       <h3>REST API</h3>
       <div class="fields">
-        <label>Adapter<select name="adapter" required>
-          <option value="">Select provider</option>
-          {% for key, url in api_endpoints.items() %}<option value="{{ key }}" data-url="{{ url }}">{{ key|upper }}</option>{% endfor %}
-        </select></label>
+        <input name="adapter" type="hidden">
+        <input name="discovered_endpoint" type="hidden">
+        <input name="discovered_auth" type="hidden">
+        <input name="discovered_auth_header" type="hidden">
+        <input name="discovered_mapping" type="hidden">
+        <input name="discovered_response_id_path" type="hidden">
+        <p id="api-provider" hidden></p>
         <label>API timeout (seconds)<input name="api_timeout" type="number" min="1" max="120" required value="30"></label>
       </div>
       <small id="api-url"></small>
@@ -37,13 +42,15 @@
         <label id="api-key-row"><span>API key</span><input name="api_key" type="password" autocomplete="new-password" required></label>
         <label id="api-secret-row" hidden><span>API secret</span><input name="api_secret" type="password" autocomplete="new-password"></label>
         <label id="api-domain-row" hidden><span>Sending domain</span><input name="api_domain" autocomplete="off"></label>
-        <label id="api-region-row" hidden>Region<select name="api_region"><option value="global">Global</option><option value="us">US</option><option value="eu">EU</option></select></label>
-        <label id="api-account-row" hidden><span>Account ID</span><input name="api_account_id" autocomplete="off"></label>
-        <label id="api-smtp-account-row" hidden><span>SMTP account</span><input name="api_smtp_account" autocomplete="off"></label>
+        <label id="api-region-row" hidden>Region<select name="api_region"><option value="global">Global</option><option value="us">US</option><option value="eu">EU</option><option value="eea">EEA</option><option value="au">AU</option></select></label>
+         <label id="api-account-row" hidden><span>Account ID</span><input name="api_account_id" autocomplete="off"></label>
+         <label id="api-smtp-account-row" hidden><span>SMTP account</span><input name="api_smtp_account" autocomplete="off"></label>
+          <label id="api-stream-row" hidden><span>Delivery stream</span><input name="api_stream" autocomplete="off" placeholder="optional"></label>
       <fieldset id="onesignal-fields">
         <label>OneSignal App ID<input name="app_id" required></label>
         <label><input name="consent" type="checkbox" required> I authorize OneSignal to create email subscriptions for previously unknown addresses.</label>
       </fieldset>
+      <small id="api-lifecycle" hidden></small>
       <small>Only compatible single-recipient messages use the API. Configure both transports on the same account to share quotas. Removing a transport deletes its saved credentials.</small>
     </fieldset>
     <fieldset id="smtp-fields">
@@ -91,3 +98,4 @@
     </footer>
   </form>
 </dialog>
+<script id="api-specs" type="application/json">{{ api_specs|tojson }}</script>

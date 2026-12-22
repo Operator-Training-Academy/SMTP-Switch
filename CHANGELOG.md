@@ -5,7 +5,34 @@ All notable changes to this project are documented here. The format is based on
 follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reaches a
 tagged release.
 
-## 0.3.0 — unreleased
+## 0.4.0 — unreleased
+
+### Added
+
+- Provider-driven API setup. A preset shows its endpoint and only the credentials
+  that adapter requires, instead of an internal adapter selector.
+- OpenAPI discovery for unknown providers. Discovery reads one public HTTPS OpenAPI
+  3.x JSON document, does not follow redirects or external `$ref`s, and never sends
+  credentials. A selected operation is saved disabled as a draft.
+- Discovered-API review lifecycle: draft, one explicit real-email test, approval,
+  then enablement. Contract edits restart the review, and the dashboard cannot mark
+  a contract approved by itself.
+- SMTP2GO US, EU, EEA and AU endpoint selection, plus Mailgun and Mailtrap region
+  previews, in the provider form.
+
+### Changed
+
+- EmailLabs now uses the documented `POST /v2.1/email` contract: application and
+  authorization keys, SMTP account, nested `content`, and the recipient message ID.
+- Provider and discovery tests cover built-in endpoint, authentication and response
+  checks, plus OpenAPI path and reference restrictions.
+
+### Fixed
+
+- Discovered APIs can no longer be enabled before approval, including by submitting
+  `state: approved` directly.
+
+## 0.3.0 — 2026-12-22
 
 ### Added
 

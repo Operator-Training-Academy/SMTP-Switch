@@ -31,7 +31,7 @@ on AMD64 and ARM64 happen only in the separate GHCR release workflow, triggered 
 tags. Final tags use `vMAJOR.MINOR.PATCH`; the workflow requires the tag to match
 `pyproject.toml` and `smtp_switch.__version__`, and requires `README.md` and
 `CHANGELOG.md` to reference that version (`-dev` and `unreleased` wording is allowed).
-A `v0.3.0` tag produces `0.3.0`, `0.3`, `latest` and a short commit SHA tag.
+A `v0.4.0` tag produces `0.4.0`, `0.4`, `latest` and a short commit SHA tag.
 For public installs, set the GHCR package visibility to public after the first push.
 
 ### Running it locally

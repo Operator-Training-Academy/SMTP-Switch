@@ -10,7 +10,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 
 from smtp_switch import __version__
 from smtp_switch.db.session import database_info
-from smtp_switch.providers.http import ENDPOINTS
+from smtp_switch.providers.http import API_SPECS
 from smtp_switch.web import queries
 from smtp_switch.web.security import optional_user, require_user
 
@@ -113,7 +113,7 @@ async def providers_page(request: Request, user: str = Depends(require_user)):
             "user": user,
             "providers": await queries.provider_overview(_ctx(request)),
             "can_save": bool(_ctx(request).registry.cipher),
-            "api_endpoints": ENDPOINTS,
+            "api_specs": API_SPECS,
             "private": _ctx(request).settings.web.allow_private_relays,
             "next_priority": max((p.priority for p in _ctx(request).registry.all()), default=0)+10,
         },

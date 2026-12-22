@@ -176,21 +176,63 @@ class ProviderSMTP(BaseModel):
 DEMO_API_ENABLED = False
 
 
+class DiscoveredAPI(BaseModel):
+    """An operator-reviewed JSON API contract derived from an OpenAPI document."""
+
+    endpoint: str
+    auth: Literal["bearer", "api_key_header"]
+    auth_header: str = Field(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9-]+$")
+    mapping: dict[str, str] = Field(min_length=4, max_length=8)
+    response_id_path: str = Field(min_length=1, max_length=255)
+    state: Literal["draft", "tested", "approved"] = "draft"
+
+    @field_validator("endpoint")
+    @classmethod
+    def _endpoint(cls, value: str) -> str:
+        parts = urlsplit(value)
+        if (parts.scheme != "https" or not parts.hostname or parts.username is not None
+                or parts.password is not None or parts.query or parts.fragment):
+            raise ValueError("Discovered API endpoint must be HTTPS without credentials or query")
+        advertised_host(parts.hostname)
+        return value
+
+    @field_validator("mapping")
+    @classmethod
+    def _mapping(cls, value: dict[str, str]) -> dict[str, str]:
+        allowed = {"from", "to", "subject", "text", "html", "reply_to"}
+        if not {"from", "to", "subject"}.issubset(value) or not ({"text", "html"} & set(value)):
+            raise ValueError("Discovered API mapping requires from, to, subject and text or html")
+        if set(value) - allowed or any(not path or any(not part.replace("_", "").isalnum()
+                for part in path.split(".")) for path in value.values()):
+            raise ValueError("Invalid discovered API mapping")
+        return value
+
+    @field_validator("response_id_path")
+    @classmethod
+    def _response_id_path(cls, value: str) -> str:
+        if any(not part.replace("_", "").isalnum() for part in value.split(".")):
+            raise ValueError("Invalid discovered API response ID path")
+        return value
+
+
 class ProviderAPI(BaseModel):
     model_config = {"extra": "forbid"}
     adapter: Literal[
         "smtp2go", "sendpulse", "brevo", "mailjet", "mailtrap", "resend", "mailgun",
-        "elasticemail", "ahasend", "mailersend", "postmark", "emaillabs", "onesignal", "demo",
+        "elasticemail", "ahasend", "mailersend", "postmark", "emaillabs", "onesignal",
+        "discovered", "demo",
     ]
     key: str = Field(repr=False, min_length=1, max_length=4096, pattern=r"^[!-~]+$")
     secret: str | None = Field(default=None, repr=False, min_length=1, max_length=4096,
                                pattern=r"^[!-~]+$")
     domain: str | None = None
-    region: Literal["global", "us", "eu"] = "global"
+    region: Literal["global", "us", "eu", "eea", "au"] = "global"
     account_id: str | None = Field(default=None, max_length=255, pattern=r"^[!-~]+$")
     smtp_account: str | None = Field(default=None, max_length=255, pattern=r"^[!-~]+$")
+    stream: str | None = Field(default=None, max_length=255, pattern=r"^[!-~]+$")
     app_id: UUID | None = None
     allow_subscriptions: bool = False
+    discovered: DiscoveredAPI | None = None
     timeout_seconds: int = Field(default=30, ge=1, le=120)
 
     @field_validator("domain")
@@ -214,6 +256,10 @@ class ProviderAPI(BaseModel):
             raise ValueError("AhaSend requires an account ID")
         if self.adapter == "emaillabs" and not self.smtp_account:
             raise ValueError("EmailLabs requires an SMTP account")
+        if self.adapter == "discovered" and not self.discovered:
+            raise ValueError("Discovered API requires an approved API contract")
+        if self.adapter != "discovered" and self.discovered:
+            raise ValueError("Only discovered APIs may include a discovered API contract")
         return self
 
 
@@ -236,6 +282,9 @@ class ProviderConfig(BaseModel):
             raise ValueError("API configuration must match the delivery method")
         if self.api and self.api.adapter == "onesignal" and self.smtp:
             raise ValueError("OneSignal is API only")
+        if (self.api and self.api.adapter == "discovered" and self.api.discovered
+                and self.enabled and self.api.discovered.state != "approved"):
+            raise ValueError("Discovered API must be approved before it can be enabled")
         return self
 
 

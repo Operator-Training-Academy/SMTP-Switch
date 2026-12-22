@@ -2,10 +2,11 @@
 
 import asyncio
 import secrets
+from uuid import uuid4
 
 import aiosmtplib
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import Field
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 
 from smtp_switch.config import ProviderConfig
@@ -15,7 +16,7 @@ from smtp_switch.dispatch.sender import public_socket
 from smtp_switch.preferences import Preferences
 from smtp_switch.providers import http
 from smtp_switch.providers.catalog import catalog, hostname, preset
-from smtp_switch.providers.discovery import discover
+from smtp_switch.providers.discovery import discover, discover_api
 from smtp_switch.security import hash_password
 from smtp_switch.web.api import LoginBody, login
 from smtp_switch.web.security import require_user
@@ -103,11 +104,47 @@ async def lookup(domain: str, user: str = Depends(require_user)):
         raise HTTPException(422, "Enter a valid provider domain") from None
 
 
+@router.get("/discover-api")
+async def lookup_api(url: str, user: str = Depends(require_user)):
+    try:
+        return await discover_api(url)
+    except ValueError:
+        raise HTTPException(422, "Enter an HTTPS provider or OpenAPI URL") from None
+
+
 class ProviderForm(ProviderConfig):
     enabled: bool = False
     preset_domain: str | None = None
     keep_credentials: bool = False
     keep_api_key: bool = False
+
+
+def _one_recipient(value: str) -> str:
+    value = value.strip()
+    if (any(sep in value for sep in ",; \t\r\n<>") or value.count("@") != 1
+            or any(part == "" or "." not in value.split("@", 1)[1] for part in value.split("@"))):
+        raise HTTPException(422, "Enter one recipient email address")
+    return value
+
+
+def lock_discovered(cfg: ProviderConfig, old: ProviderConfig | None) -> ProviderConfig:
+    """Clients cannot skip draft -> tested -> approved. Contract edits restart the review."""
+    api = cfg.api
+    if not api or api.adapter != "discovered" or not api.discovered:
+        return cfg
+    previous = old.api.discovered if old and old.api and old.api.adapter == "discovered" else None
+    submitted = api.discovered
+    unchanged = bool(previous and previous.endpoint == submitted.endpoint
+                     and previous.auth == submitted.auth
+                     and previous.auth_header == submitted.auth_header
+                     and previous.mapping == submitted.mapping
+                     and previous.response_id_path == submitted.response_id_path)
+    state = previous.state if unchanged and previous else "draft"
+    discovered = submitted.model_copy(update={"state": state})
+    return cfg.model_copy(update={
+        "enabled": cfg.enabled and state == "approved",
+        "api": api.model_copy(update={"discovered": discovered}),
+    })
 
 
 def build_config(ctx, body: ProviderForm, existing: str | None = None) -> ProviderConfig:
@@ -121,7 +158,8 @@ def build_config(ctx, body: ProviderForm, existing: str | None = None) -> Provid
     if body.keep_api_key:
         if not cfg.api or not old or not old.api:
             raise HTTPException(422, "Re-enter API credentials after changing provider settings")
-        fields = ("adapter", "domain", "region", "account_id", "smtp_account", "app_id")
+        fields = ("adapter", "domain", "region", "account_id", "smtp_account", "stream", "app_id",
+                  "discovered")
         if any(getattr(cfg.api, field) != getattr(old.api, field) for field in fields):
             raise HTTPException(422, "Re-enter API credentials after changing provider settings")
         cfg.api.key = old.api.key
@@ -129,7 +167,7 @@ def build_config(ctx, body: ProviderForm, existing: str | None = None) -> Provid
     if not smtp:
         if body.preset_domain or body.keep_credentials:
             raise HTTPException(422, "This method has no SMTP settings")
-        return cfg
+        return lock_discovered(cfg, old)
     try:
         if hostname(smtp.host) != smtp.host.lower():
             raise ValueError
@@ -149,7 +187,7 @@ def build_config(ctx, body: ProviderForm, existing: str | None = None) -> Provid
         not smtp.verify_cert or not (smtp.tls or smtp.starttls)
     ):
         raise HTTPException(422, "Public relays require verified TLS")
-    return cfg
+    return lock_discovered(cfg, old)
 
 
 async def save(ctx, body, existing=None):
@@ -270,3 +308,45 @@ async def probe_saved(request: Request, name: str, method: str = "smtp",
     if not cfg:
         raise HTTPException(404, "Unknown provider")
     return await test_connection(ctx, cfg, method)
+
+
+class DiscoveredTestBody(BaseModel):
+    test_recipient: str = Field(min_length=3, max_length=320)
+
+
+@router.post("/providers/{name}/test-discovered")
+async def test_discovered(
+    request: Request, name: str, body: DiscoveredTestBody, user: str = Depends(require_user),
+):
+    ctx = request.app.state.ctx
+    async with ctx.registry.lock:
+        cfg = ctx.registry.get(name)
+        if (not cfg or name not in ctx.registry.managed or not cfg.api
+                or cfg.api.adapter != "discovered"):
+            raise HTTPException(404, "Unknown discovered API provider")
+        if not cfg.api.discovered or cfg.api.discovered.state == "approved":
+            raise HTTPException(409, "Only an unapproved discovered API can be send-tested")
+        recipient = _one_recipient(body.test_recipient)
+        result = await http.send(
+            cfg.api, http.discovered_test_payload(cfg.api, recipient), str(uuid4()))
+        if not result.ok:
+            raise HTTPException(422, result.detail)
+        discovered = cfg.api.discovered.model_copy(update={"state": "tested"})
+        api = cfg.api.model_copy(update={"discovered": discovered})
+        await ctx.registry.save(cfg.model_copy(update={"api": api, "enabled": False}))
+    return {"ok": True, "api": True, "state": "tested", "remote_id": result.remote_id}
+
+
+@router.post("/providers/{name}/approve-discovered")
+async def approve_discovered(request: Request, name: str, user: str = Depends(require_user)):
+    ctx = request.app.state.ctx
+    async with ctx.registry.lock:
+        cfg = ctx.registry.get(name)
+        if (not cfg or name not in ctx.registry.managed or not cfg.api
+                or cfg.api.adapter != "discovered" or not cfg.api.discovered
+                or cfg.api.discovered.state != "tested"):
+            raise HTTPException(409, "A successful discovered API test is required before approval")
+        api = cfg.api.model_copy(update={"discovered": cfg.api.discovered.model_copy(
+            update={"state": "approved"})})
+        await ctx.registry.save(cfg.model_copy(update={"api": api, "enabled": False}))
+    return {"ok": True, "state": "approved"}

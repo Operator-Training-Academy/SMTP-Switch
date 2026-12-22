@@ -9,9 +9,10 @@ from aiohttp import web
 from cryptography.fernet import Fernet
 from pydantic import ValidationError
 
-from smtp_switch.config import ProviderAPI, ProviderConfig
+from smtp_switch.config import DiscoveredAPI, ProviderAPI, ProviderConfig
 from smtp_switch.db.models import DashboardUser, Message, MessageStatus
 from smtp_switch.db.session import session_scope
+from smtp_switch.dispatch import sender
 from smtp_switch.main import Application
 from smtp_switch.providers import http
 from smtp_switch.security import hash_password
@@ -213,6 +214,76 @@ def test_named_adapter_required_credentials(adapter: str, credentials: dict[str,
         ProviderAPI(adapter=adapter, key="key", **credentials)
 
 
+def test_emaillabs_contract_and_response():
+    api = ProviderAPI(adapter="emaillabs", key="app", secret="auth", smtp_account="1.smtp")
+    body = http.payload(api, RAW, ORIGIN, [TO])
+    assert http._endpoint(api) == "https://api.emaillabs.io/v2.1/email"
+    assert body["smtpAccount"] == "1.smtp"
+    assert body["content"] == {"text": "body"}
+    assert body["headers"] == {"X-TRACKING-OFF": "1"}
+    assert "text" not in body and body["from"] == {"email": ORIGIN}
+    accepted = {"meta": {"numberOfErrors": 0}, "data": [{"to": [{"messageId": "lab-1"}]}]}
+    assert http.classify("emaillabs", 200, accepted, "").remote_id == "lab-1"
+    rejected = {"errors": [{"code": "E-1"}], "meta": {"numberOfErrors": 1}}
+    assert http.classify("emaillabs", 200, rejected, "").classification == "rejected"
+
+
+@pytest.mark.parametrize(
+    ("adapter", "credentials", "region", "stream", "endpoint", "header", "value"),
+    [
+        ("smtp2go", {}, "eea", None, "https://eu2-api.smtp2go.com/v3/email/mime",
+         "X-Smtp2go-Api-Key", "key"),
+        ("smtp2go", {}, "au", None, "https://au-api.smtp2go.com/v3/email/mime",
+         "X-Smtp2go-Api-Key", "key"),
+        ("brevo", {}, "global", None, "https://api.brevo.com/v3/smtp/email", "api-key", "key"),
+        ("mailjet", {"secret": "secret"}, "global", None, "https://api.mailjet.com/v3.1/send",
+         "Authorization", "Basic " + base64.b64encode(b"key:secret").decode()),
+        ("mailtrap", {}, "eu", "bulk", "https://bulk.api.eu.mailtrap.io/api/send",
+         "Authorization", "Bearer key"),
+        ("resend", {}, "global", None, "https://api.resend.com/emails",
+         "Authorization", "Bearer key"),
+        ("mailgun", {"domain": "mg.example.test"}, "eu", None,
+         "https://api.eu.mailgun.net/v3/mg.example.test/messages", "Authorization",
+         "Basic " + base64.b64encode(b"api:key").decode()),
+        ("elasticemail", {}, "global", None, "https://api.elasticemail.com/v5/emails/transactional",
+         "X-Auth-Token", "key"),
+        ("ahasend", {"account_id": "account"}, "global", None,
+         "https://api.ahasend.com/v2/accounts/account/messages", "Authorization", "Bearer key"),
+        ("mailersend", {}, "global", None, "https://api.mailersend.com/v1/email",
+         "Authorization", "Bearer key"),
+        ("postmark", {}, "global", None, "https://api.postmarkapp.com/email",
+         "X-Postmark-Server-Token", "key"),
+        ("emaillabs", {"secret": "secret", "smtp_account": "1.smtp"}, "global", None,
+         "https://api.emaillabs.io/v2.1/email", "Application-Key", "key"),
+        ("onesignal", {}, "global", None, "https://api.onesignal.com/notifications?c=email",
+         "Authorization", "Key key"),
+    ],
+)
+async def test_builtin_endpoint_and_auth(
+    adapter, credentials, region, stream, endpoint, header, value,
+):
+    api = ProviderAPI(
+        adapter=adapter, key="key", region=region, stream=stream, app_id=uuid4(),
+        allow_subscriptions=True, **credentials,
+    )
+    headers = await http.headers(api)
+    assert http._endpoint(api) == endpoint
+    assert headers[header] == value
+    if adapter == "emaillabs":
+        assert headers["Authorization"] == "secret"
+
+
+async def test_sendpulse_uses_oauth_token(monkeypatch):
+    async def token(api):
+        assert api.secret == "secret"
+        return "oauth-token"
+
+    monkeypatch.setattr(http, "_sendpulse_token", token)
+    api = ProviderAPI(adapter="sendpulse", key="client", secret="secret")
+    assert http._endpoint(api) == "https://api.sendpulse.com/smtp/emails"
+    assert await http.headers(api) == {"Authorization": "Bearer oauth-token"}
+
+
 @pytest.mark.parametrize(
     ("adapter", "data", "headers", "result"),
     [
@@ -224,6 +295,11 @@ def test_named_adapter_required_credentials(adapter: str, credentials: dict[str,
         ("mailersend", {}, {"x-message-id": "mailersend-1"}, "sent"),
         ("mailjet", {"Messages": [{"Status": "error"}]}, {}, "rejected"),
         ("sendpulse", {"result": False}, {}, "rejected"),
+        ("ahasend", {"data": [{"id": "aha-1", "status": "queued"}]}, {}, "sent"),
+        ("ahasend", {"data": [{"id": "aha-1", "status": "sent"}]}, {}, "uncertain"),
+        ("elasticemail", {"data": {"TransactionId": "elastic-1"}}, {}, "sent"),
+        ("mailgun", {"id": "<mailgun-1>"}, {}, "sent"),
+        ("emaillabs", {"data": [{"to": [{"messageId": "lab-1"}]}]}, {}, "sent"),
     ],
 )
 def test_named_adapter_response_classification(
@@ -232,3 +308,49 @@ def test_named_adapter_response_classification(
     outcome = http.classify(adapter, 200, data, "", headers)
 
     assert outcome.classification == result
+
+
+def _discovered(state="draft", endpoint="https://api.example.com/v1/send"):
+    return {
+        "endpoint": endpoint, "auth": "bearer", "auth_header": "Authorization",
+        "mapping": {"from": "from", "to": "to", "subject": "subject", "text": "text"},
+        "response_id_path": "id", "state": state,
+    }
+
+
+async def test_discovered_lifecycle_cannot_skip_approval(gateway, monkeypatch):
+    ctx, _sink, client, _requests, _answer = gateway
+    form = {"name": "found", "display_name": "Found", "transport": "api", "priority": 1,
+            "enabled": True, "api": {"adapter": "discovered", "key": "secret-key",
+                                     "discovered": _discovered("approved")}}
+    assert (await client.post("/api/providers", json=form)).status_code == 201
+    saved = ctx.registry.get("found")
+    assert saved.api.discovered.state == "draft" and not saved.enabled
+    assert (await client.post("/api/providers/found/enable")).status_code == 409
+    detail = await client.get("/api/providers/found")
+    assert detail.status_code == 200 and "secret-key" not in detail.text
+    assert detail.json()["api"]["discovered"]["endpoint"] == form["api"]["discovered"]["endpoint"]
+
+    async def fake_send(api, body, token):
+        assert body["to"] == ["ops@example.com"] and api.key == "secret-key"
+        return sender.RelayResult(sender.SENT, None, "accepted", True, remote_id="remote-1")
+
+    monkeypatch.setattr(http, "send", fake_send)
+    assert (await client.post("/api/providers/found/test-discovered",
+                              json={"test_recipient": "not an email"})).status_code == 422
+    assert (await client.post("/api/providers/found/test-discovered",
+                              json={"test_recipient": "ops@example.com"})).status_code == 200
+    assert ctx.registry.get("found").api.discovered.state == "tested"
+    assert (await client.post("/api/providers/found/enable")).status_code == 409
+    assert (await client.post("/api/providers/found/approve-discovered")).status_code == 200
+    assert ctx.registry.get("found").api.discovered.state == "approved"
+    assert not ctx.registry.is_enabled("found")
+    assert (await client.post("/api/providers/found/enable")).status_code == 200
+    assert ctx.registry.is_enabled("found")
+
+    changed = _discovered("approved", "https://api.example.com/v1/other")
+    edited = {**form, "api": {"adapter": "discovered", "key": "secret-key", "discovered": changed}}
+    assert (await client.put("/api/providers/found", json=edited)).status_code == 200
+    assert ctx.registry.get("found").api.discovered.state == "draft"
+    assert not ctx.registry.is_enabled("found")
+    assert DiscoveredAPI.model_validate(changed).state == "approved"

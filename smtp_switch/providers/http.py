@@ -11,31 +11,64 @@ from datetime import UTC, datetime
 from email import policy
 from email.parser import BytesParser
 from email.utils import parsedate_to_datetime
+from typing import Any
 
 import aiohttp
 
 from smtp_switch.config import ProviderAPI
 from smtp_switch.dispatch import sender
+from smtp_switch.providers.discovery import public_socket
 
-ENDPOINTS = {
-    "smtp2go": "https://api.smtp2go.com/v3/email/mime",
-    "sendpulse": "https://api.sendpulse.com/smtp/emails",
-    "brevo": "https://api.brevo.com/v3/smtp/email",
-    "mailjet": "https://api.mailjet.com/v3.1/send",
-    "mailtrap": "https://send.api.mailtrap.io/api/send",
-    "resend": "https://api.resend.com/emails",
-    "mailgun": "https://api.mailgun.net/v3/{domain}/messages",
-    "elasticemail": "https://api.elasticemail.com/v5/emails/transactional",
-    "ahasend": "https://api.ahasend.com/v2/accounts/{account_id}/messages",
-    "mailersend": "https://api.mailersend.com/v1/email",
-    "postmark": "https://api.postmarkapp.com/email",
-    "emaillabs": "https://api.emaillabs.io/v2/email",
-    "onesignal": "https://api.onesignal.com/notifications?c=email",
+API_SPECS: dict[str, dict[str, Any]] = {
+    "smtp2go": {
+        "endpoint": "https://api.smtp2go.com/v3/email/mime", "key": "API key", "region": True,
+        "regions": ["global", "us", "eu", "eea", "au"],
+    },
+    "sendpulse": {
+        "endpoint": "https://api.sendpulse.com/smtp/emails", "key": "Client ID",
+        "secret": "Client secret",
+        "token_endpoint": "https://api.sendpulse.com/oauth/access_token",
+    },
+    "brevo": {"endpoint": "https://api.brevo.com/v3/smtp/email", "key": "API key"},
+    "mailjet": {
+        "endpoint": "https://api.mailjet.com/v3.1/send", "key": "API key", "secret": "Secret key",
+    },
+    "mailtrap": {
+        "endpoint": "https://send.api.mailtrap.io/api/send", "key": "API token", "region": True,
+        "regions": ["global", "eu"], "stream": "Delivery stream",
+        "stream_hint": "transactional or bulk",
+    },
+    "resend": {"endpoint": "https://api.resend.com/emails", "key": "API key"},
+    "mailgun": {
+        "endpoint": "https://api.mailgun.net/v3/{domain}/messages", "key": "API key",
+        "domain": True, "region": True, "regions": ["global", "us", "eu"],
+    },
+    "elasticemail": {
+        "endpoint": "https://api.elasticemail.com/v5/emails/transactional", "key": "API key",
+    },
+    "ahasend": {
+        "endpoint": "https://api.ahasend.com/v2/accounts/{account_id}/messages",
+        "key": "API key", "account": "Account ID",
+    },
+    "mailersend": {"endpoint": "https://api.mailersend.com/v1/email", "key": "API token"},
+    "postmark": {
+        "endpoint": "https://api.postmarkapp.com/email", "key": "Server token",
+        "stream": "Message stream", "stream_hint": "outbound",
+    },
+    "emaillabs": {
+        "endpoint": "https://api.emaillabs.io/v2.1/email", "key": "Application key",
+        "secret": "Authorization key", "smtp_account": "SMTP account",
+    },
+    "onesignal": {
+        "endpoint": "https://api.onesignal.com/notifications?c=email", "key": "REST API key",
+    },
 }
+ENDPOINTS = {adapter: spec["endpoint"] for adapter, spec in API_SPECS.items()}
 PROBES = {
     "smtp2go": ("POST", "https://api.smtp2go.com/v3/api/echo"),
     "resend": ("GET", "https://api.resend.com/domains"),
     "onesignal": ("GET", "https://api.onesignal.com/notifications?app_id={app_id}&limit=1"),
+    "emaillabs": ("OPTIONS", "https://api.emaillabs.io/v2.1/email/smtpAccount"),
 }
 SENDPULSE_TOKEN_URL = "https://api.sendpulse.com/oauth/access_token"
 _SENDPULSE_TOKENS: dict[tuple[str, str], tuple[str, float]] = {}
@@ -61,11 +94,21 @@ def _basic(username: str, password: str) -> str:
 
 
 def _endpoint(api: ProviderAPI) -> str:
+    if api.adapter == "discovered":
+        assert api.discovered
+        return api.discovered.endpoint
     url = ENDPOINTS[api.adapter]
+    if api.adapter == "smtp2go":
+        regional = {"us": "us-api.smtp2go.com", "eu": "eu-api.smtp2go.com",
+                    "eea": "eu2-api.smtp2go.com", "au": "au-api.smtp2go.com"}
+        if api.region in regional:
+            url = url.replace("api.smtp2go.com", regional[api.region])
     if api.adapter == "mailgun" and api.region == "eu":
         url = url.replace("api.mailgun.net", "api.eu.mailgun.net")
     if api.adapter == "mailtrap" and api.region == "eu":
         url = url.replace("send.api.mailtrap.io", "send.api.eu.mailtrap.io")
+    if api.adapter == "mailtrap" and api.stream == "bulk":
+        url = url.replace("send.api", "bulk.api")
     return url.format(domain=api.domain or "", account_id=api.account_id or "")
 
 
@@ -83,6 +126,8 @@ async def _sendpulse_token(api: ProviderAPI) -> str | None:
                   "client_secret": api.secret},
             allow_redirects=False,
         ) as response:
+            if not 200 <= response.status < 300:
+                return None
             data = await response.json(content_type=None)
     except (aiohttp.ClientError, OSError, ValueError):
         return None
@@ -120,6 +165,11 @@ async def headers(api: ProviderAPI) -> dict[str, str] | None:
     if api.adapter == "sendpulse":
         token = await _sendpulse_token(api)
         return {"Authorization": f"Bearer {token}"} if token else None
+    if api.adapter == "discovered":
+        assert api.discovered
+        if api.discovered.auth == "bearer":
+            return {api.discovered.auth_header: f"Bearer {api.key}"}
+        return {api.discovered.auth_header: api.key}
     return {"Authorization": f"Bearer {api.key}"}
 
 
@@ -197,7 +247,7 @@ def _attachments(
 ) -> list[dict] | dict[str, str] | None:
     if not attachments:
         return []
-    if adapter == "resend":
+    if adapter in {"resend", "mailgun"}:
         return attachments
     if adapter == "brevo":
         return [{"name": item["filename"], "content": item["content"]} for item in attachments]
@@ -218,7 +268,50 @@ def _attachments(
     if adapter == "ahasend":
         return [{"file_name": item["filename"], "content_type": item["content_type"],
                  "base64": True, "data": item["content"]} for item in attachments]
+    if adapter == "emaillabs":
+        return [{"fileName": item["filename"], "fileMime": item["content_type"],
+                 "fileContent": item["content"], "inline": False} for item in attachments]
     return None
+
+
+def _party(email: str, name: str, *, min_name: int = 1, max_name: int = 255) -> dict[str, str]:
+    party = {"email": email}
+    if name and min_name <= len(name) <= max_name:
+        party["name"] = name
+    return party
+
+
+def _set_path(body: dict, path: str, value) -> None:
+    current = body
+    parts = path.split(".")
+    for part in parts[:-1]:
+        current = current.setdefault(part, {})
+    current[parts[-1]] = value
+
+
+def _path_value(data: dict, path: str) -> object | None:
+    current: object = data
+    for part in path.split("."):
+        if not isinstance(current, dict):
+            return None
+        current = current.get(part)
+    return current
+
+
+def discovered_test_payload(api: ProviderAPI, recipient: str) -> dict:
+    """Build the one explicit, operator-requested message used to test a discovered API."""
+    assert api.adapter == "discovered" and api.discovered
+    values = {
+        "from": "smtp-switch-test@invalid.example", "to": [recipient],
+        "subject": "SMTP-Switch API verification", "text": "This is an API verification email.",
+        "html": "<p>This is an API verification email.</p>", "reply_to": None,
+    }
+    body: dict = {}
+    for source, target in api.discovered.mapping.items():
+        value = values[source]
+        if value is not None:
+            _set_path(body, target, value)
+    return body
 
 
 def payload(api: ProviderAPI, raw: bytes, origin: str, recipients: list[str]) -> dict | None:
@@ -230,17 +323,31 @@ def payload(api: ProviderAPI, raw: bytes, origin: str, recipients: list[str]) ->
     if api.adapter == "onesignal":
         if len(message.attachments) or (message.text is not None and message.html is not None):
             return None
-        body = message.html or f"<pre>{html.escape(message.text or '')}</pre>"
-        if "{{" in body or "{%" in body or "{{" in message.subject:
+        html_body = message.html or f"<pre>{html.escape(message.text or '')}</pre>"
+        if "{{" in html_body or "{%" in html_body or "{{" in message.subject:
             return None
         result = {"app_id": str(api.app_id), "email_to": [message.to_address],
-                  "email_subject": message.subject, "email_body": body,
+                  "email_subject": message.subject, "email_body": html_body,
                   "email_from_address": message.from_address, "disable_email_click_tracking": True}
         if message.from_name:
             result["email_from_name"] = message.from_name
         if message.reply_to:
             result["email_reply_to_address"] = message.reply_to
         return result
+    if api.adapter == "discovered":
+        if message.attachments:
+            return None
+        assert api.discovered
+        values = {
+            "from": message.from_header, "to": [message.to_address], "subject": message.subject,
+            "text": message.text, "html": message.html, "reply_to": message.reply_to,
+        }
+        body: dict = {}
+        for source, target in api.discovered.mapping.items():
+            value = values[source]
+            if value is not None:
+                _set_path(body, target, value)
+        return body
     attachments = _attachments(api.adapter, message.attachments)
     if attachments is None:
         return None
@@ -284,7 +391,8 @@ def payload(api: ProviderAPI, raw: bytes, origin: str, recipients: list[str]) ->
         return {"from": message.from_header, "to": message.to_address, "subject": message.subject,
                 **({"text": message.text} if message.text is not None else {}),
                 **({"html": message.html} if message.html is not None else {}),
-                **({"h:Reply-To": message.reply_to} if message.reply_to else {})}
+                **({"h:Reply-To": message.reply_to} if message.reply_to else {}),
+                **({"attachment": message.attachments} if message.attachments else {})}
     if api.adapter == "elasticemail":
         content = {"From": message.from_header, "Subject": message.subject,
                    "Body": ([{"ContentType": "PlainText", "Content": message.text}]
@@ -307,15 +415,28 @@ def payload(api: ProviderAPI, raw: bytes, origin: str, recipients: list[str]) ->
                 **({"attachments": attachments} if attachments else {})}
     if api.adapter == "postmark":
         return {"From": message.from_header, "To": message.to_address, "Subject": message.subject,
-                "MessageStream": "outbound", **({"TextBody": message.text} if message.text else {}),
+                "MessageStream": api.stream or "outbound",
+                **({"TextBody": message.text} if message.text else {}),
                 **({"HtmlBody": message.html} if message.html else {}),
                 **({"ReplyTo": message.reply_to} if message.reply_to else {}),
                 **({"Attachments": attachments} if attachments else {})}
     if api.adapter == "emaillabs":
-        return {"smtpAccount": api.smtp_account, "from": sender, "to": [recipient],
-                "subject": message.subject, **({"text": message.text} if message.text else {}),
-                **({"html": message.html} if message.html else {}),
-                **({"replyTo": {"email": message.reply_to}} if message.reply_to else {})}
+        content = {}
+        if message.text is not None:
+            content["text"] = message.text
+        if message.html is not None:
+            content["html"] = message.html
+        submitted: dict[str, Any] = {
+            "subject": message.subject, "smtpAccount": api.smtp_account, "content": content,
+            "from": _party(message.from_address, message.from_name, min_name=2, max_name=64),
+            "to": [_party(message.to_address, message.to_name, min_name=2, max_name=64)],
+            "headers": {"X-TRACKING-OFF": "1"},
+        }
+        if message.reply_to:
+            submitted["replyTo"] = {"email": message.reply_to}
+        if attachments:
+            submitted["attachments"] = attachments
+        return submitted
     return None
 
 
@@ -329,7 +450,11 @@ def retry_seconds(value: str) -> int:
         return 60
 
 
-def _remote_id(adapter: str, data: dict, response_headers: dict[str, str]) -> str | None:
+def _remote_id(adapter: str, data: dict, response_headers: dict[str, str],
+               response_id_path: str | None = None) -> str | None:
+    if adapter == "discovered":
+        value = _path_value(data, response_id_path or "") if response_id_path else None
+        return value if isinstance(value, str) else None
     if adapter == "smtp2go":
         info = data.get("data")
         return info.get("email_id") if isinstance(info, dict) else data.get("request_id")
@@ -360,7 +485,8 @@ def _remote_id(adapter: str, data: dict, response_headers: dict[str, str]) -> st
     if adapter == "ahasend":
         entries = data.get("data")
         if isinstance(entries, list) and entries and isinstance(entries[0], dict):
-            return entries[0].get("id") if entries[0].get("status") != "error" else None
+            status = entries[0].get("status")
+            return entries[0].get("id") if status in {"queued", "scheduled"} else None
         return None
     if adapter == "mailersend":
         return response_headers.get("x-message-id")
@@ -369,13 +495,16 @@ def _remote_id(adapter: str, data: dict, response_headers: dict[str, str]) -> st
     if adapter == "emaillabs":
         entries = data.get("data")
         if isinstance(entries, list) and entries and isinstance(entries[0], dict):
-            return entries[0].get("messageId")
-        return data.get("id")
+            recipients = entries[0].get("to")
+            if isinstance(recipients, list) and recipients and isinstance(recipients[0], dict):
+                return recipients[0].get("messageId")
+        return None
     return data.get("id")
 
 
 def classify(adapter: str, status: int, data: dict, retry: str,
-             response_headers: dict[str, str] | None = None) -> sender.RelayResult:
+             response_headers: dict[str, str] | None = None,
+             response_id_path: str | None = None) -> sender.RelayResult:
     def outcome(kind, detail, remote=None, delay=0):
         return sender.RelayResult(kind, None, detail, kind in (sender.SENT, sender.UNCERTAIN),
                                   http_status=status, remote_id=remote, retry_after=delay)
@@ -416,14 +545,28 @@ def classify(adapter: str, status: int, data: dict, retry: str,
         return outcome(sender.REJECTED, "Mailtrap rejected submission")
     if adapter == "ahasend":
         results = data.get("data")
-        if (isinstance(results, list) and results and isinstance(results[0], dict)
-                and results[0].get("status") == "error"):
+        if not isinstance(results, list) or not results or not isinstance(results[0], dict):
+            return outcome(sender.UNCERTAIN, "API handoff not confirmed")
+        if results[0].get("status") == "error":
             return outcome(sender.REJECTED, "AhaSend rejected submission")
+        if results[0].get("status") not in {"queued", "scheduled"}:
+            return outcome(sender.UNCERTAIN, "API handoff not confirmed")
     if adapter == "onesignal" and (not data.get("id") or data.get("errors")):
         return outcome(sender.REJECTED, "No eligible OneSignal recipient")
     if adapter == "postmark" and data.get("ErrorCode") != 0:
         return outcome(sender.REJECTED, str(data.get("Message") or "Postmark rejected submission"))
-    remote = _remote_id(adapter, data, response_headers)
+    if adapter == "emaillabs":
+        meta_raw = data.get("meta")
+        meta = meta_raw if isinstance(meta_raw, dict) else {}
+        entries = data.get("data")
+        delivery = ""
+        if isinstance(entries, list) and entries and isinstance(entries[0], dict):
+            delivery = str(entries[0].get("status") or "").lower()
+        if data.get("errors") or meta.get("numberOfErrors") or delivery in {
+            "hardbounce", "spambounce", "dropped",
+        }:
+            return outcome(sender.REJECTED, "EmailLabs rejected submission")
+    remote = _remote_id(adapter, data, response_headers, response_id_path)
     if not isinstance(remote, str) or not remote.strip() or len(remote) > 255:
         return outcome(sender.UNCERTAIN, "API handoff not confirmed")
     return outcome(sender.SENT, "Provider accepted submission", remote)
@@ -442,14 +585,22 @@ async def send(api: ProviderAPI, body: dict, token: str) -> sender.RelayResult:
     if api.adapter == "mailgun":
         form = aiohttp.FormData()
         for key, value in body.items():
-            form.add_field(key, value)
+            if key == "attachment":
+                for attachment in value:
+                    form.add_field(
+                        "attachment", base64.b64decode(attachment["content"]),
+                        filename=attachment["filename"], content_type=attachment["content_type"],
+                    )
+            else:
+                form.add_field(key, value)
         request["data"] = form
     else:
         request["json"] = body
     try:
-        async with aiohttp.ClientSession(timeout=timeout) as client, client.post(
-            _endpoint(api), **request
-        ) as response:
+        connector = (aiohttp.TCPConnector(socket_factory=public_socket)
+                     if api.adapter == "discovered" else None)
+        session = aiohttp.ClientSession(timeout=timeout, connector=connector)
+        async with session as client, client.post(_endpoint(api), **request) as response:
             raw = bytearray()
             async for chunk in response.content.iter_chunked(8192):
                 raw.extend(chunk)
@@ -460,7 +611,8 @@ async def send(api: ProviderAPI, body: dict, token: str) -> sender.RelayResult:
             except (ValueError, RecursionError):
                 data = {}
             return classify(api.adapter, response.status, data if isinstance(data, dict) else {},
-                            response.headers.get("Retry-After", ""), dict(response.headers))
+                            response.headers.get("Retry-After", ""), dict(response.headers),
+                            api.discovered.response_id_path if api.discovered else None)
     except (aiohttp.ClientConnectorError, aiohttp.ConnectionTimeoutError):
         return sender.RelayResult(sender.CONNECT_ERROR, None, "API connection failed", False)
     except (aiohttp.ClientError, OSError):
@@ -471,11 +623,13 @@ async def probe(api: ProviderAPI) -> bool:
     auth = await headers(api)
     if auth is None:
         return False
+    if api.adapter == "sendpulse":
+        return True
     if api.adapter in PROBES:
         method, url = PROBES[api.adapter]
         url = url.format(app_id=api.app_id)
     else:
-        method, url = "POST", _endpoint(api)
+        return False
     try:
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=10)) as client, \
                 client.request(method, url, headers=auth, allow_redirects=False,

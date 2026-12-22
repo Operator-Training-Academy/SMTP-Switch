@@ -6,30 +6,63 @@ const result = editor.querySelector('#provider-result');
 const presetList = editor.querySelector('#presets');
 const discovery = editor.querySelector('#discovery-results');
 const discoverButton = editor.querySelector('#discover');
+const apiDiscovery = editor.querySelector('#api-discovery-results');
+const discoverApiButton = editor.querySelector('#discover-api');
 let lookupId = 0;
 function clearLookup() {
   lookupId++;
   discovery.replaceChildren();
   discoverButton.disabled = false;
+  apiDiscovery.replaceChildren();
+  discoverApiButton.disabled = false;
 }
-let editing, catalog = [];
+let editing, catalog = [], discoveredApi = null;
+const apiSpecs = JSON.parse(document.querySelector('#api-specs').textContent);
 
-const apiSpecs = {
-  smtp2go: {key:'API key'},
-  sendpulse: {key:'Client ID', secret:'Client secret'},
-  brevo: {key:'API key'},
-  mailjet: {key:'API key', secret:'Secret key'},
-  mailtrap: {key:'API token', region:true},
-  resend: {key:'API key'},
-  mailgun: {key:'API key', domain:true, region:true},
-  elasticemail: {key:'API key'},
-  ahasend: {key:'API key', account:'Account ID'},
-  mailersend: {key:'API token'},
-  postmark: {key:'Server token'},
-  emaillabs: {key:'Application key', secret:'Authorization key', smtpAccount:'SMTP account'},
-  onesignal: {key:'REST API key'},
-  demo: {key:'Scenario'},
-};
+const regionLabels = {global:'Global', us:'US', eu:'EU', eea:'EEA', au:'AU'};
+
+function endpointPreview(spec) {
+  let endpoint = spec?.endpoint || '';
+  endpoint = endpoint.replace('{domain}', fields.api_domain.value.trim() || '<sending-domain>');
+  endpoint = endpoint.replace('{account_id}', fields.api_account_id.value.trim() || '<account-id>');
+  if (fields.adapter.value === 'smtp2go') {
+    const region = {us:'us-api.smtp2go.com', eu:'eu-api.smtp2go.com', eea:'eu2-api.smtp2go.com', au:'au-api.smtp2go.com'}[fields.api_region.value];
+    if (region) endpoint = endpoint.replace('api.smtp2go.com', region);
+  }
+  if (fields.adapter.value === 'mailgun' && fields.api_region.value === 'eu') endpoint = endpoint.replace('api.mailgun.net', 'api.eu.mailgun.net');
+  if (fields.adapter.value === 'mailtrap') {
+    if (fields.api_region.value === 'eu') endpoint = endpoint.replace('send.api.mailtrap.io', 'send.api.eu.mailtrap.io');
+    if (fields.api_stream.value === 'bulk') endpoint = endpoint.replace('send.api', 'bulk.api');
+  }
+  return endpoint;
+}
+
+function renderRegions(spec) {
+  const regions = spec.regions || (spec.region ? ['global', 'us', 'eu'] : ['global']);
+  const current = fields.api_region.value;
+  fields.api_region.replaceChildren();
+  for (const value of regions) {
+    const option = document.createElement('option');
+    option.value = value;
+    option.textContent = regionLabels[value] || value;
+    fields.api_region.append(option);
+  }
+  fields.api_region.value = regions.includes(current) ? current : regions[0];
+}
+
+function rememberDiscovered(contract) {
+  discoveredApi = contract;
+  if (!contract) return;
+  apiSpecs.discovered = {
+    endpoint: contract.endpoint,
+    key: contract.auth === 'bearer' ? 'Bearer token' : 'API key',
+  };
+  fields.discovered_endpoint.value = contract.endpoint;
+  fields.discovered_auth.value = contract.auth;
+  fields.discovered_auth_header.value = contract.auth_header;
+  fields.discovered_mapping.value = JSON.stringify(contract.mapping);
+  fields.discovered_response_id_path.value = contract.response_id_path;
+}
 
 function apiField(row, label, active, required = false, editable = active) {
   const element = editor.querySelector('#' + row);
@@ -41,19 +74,38 @@ function apiField(row, label, active, required = false, editable = active) {
 }
 
 function renderTransport() {
-  const method = fields.transport.value;
-  const one = fields.adapter.value === 'onesignal';
+  let method = fields.transport.value;
+  const adapter = fields.adapter.value;
+  const one = adapter === 'onesignal';
+  for (const option of fields.transport.options) {
+    option.disabled = option.value.includes('api') && !adapter;
+  }
+  if (method.includes('api') && !adapter) method = fields.transport.value = 'smtp';
   for (const [id, enabled] of [['api-fields',method.includes('api')],['smtp-fields',method.includes('smtp')],['onesignal-fields',one]]) {
     const section = editor.querySelector('#' + id);
     section.disabled = section.hidden = !enabled;
   }
-  editor.querySelector('#api-url').textContent = fields.adapter.value === 'demo'
+  const spec = apiSpecs[adapter] || {};
+  const discovered = adapter === 'discovered';
+  const approved = discoveredApi?.state === 'approved';
+  renderRegions(spec);
+  editor.querySelector('#api-provider').hidden = !adapter;
+  editor.querySelector('#api-provider').textContent = adapter ? `Provider API: ${adapter.toUpperCase()}` : '';
+  editor.querySelector('#api-url').textContent = adapter === 'demo'
     ? 'Simulator only. Enter a scenario as the key: accept, deny, throttle, quota, reject, partial, error or timeout.'
-    : fields.adapter.selectedOptions[0]?.dataset.url || '';
+    : endpointPreview(spec) + (spec.token_endpoint ? ` · Token URL: ${spec.token_endpoint}` : '');
+  const lifecycle = editor.querySelector('#api-lifecycle');
+  lifecycle.hidden = !discovered;
+  lifecycle.textContent = discovered
+    ? `Discovered contract is ${discoveredApi?.state || 'draft'}. Save it disabled, send one real test email, approve the contract, then enable it.`
+    : '';
   editor.querySelector('#probe').hidden = !method.includes('smtp');
-  editor.querySelector('#probe-api').hidden = !method.includes('api');
-  const spec = apiSpecs[fields.adapter.value] || {key:'API key'};
-  const apiActive = method.includes('api');
+  editor.querySelector('#probe-api').hidden = !method.includes('api') || discovered;
+  fields.enabled.disabled = discovered && !approved;
+  if (discovered && !approved) fields.enabled.checked = false;
+  const stream = editor.querySelector('#api-stream-row input');
+  if (stream) stream.placeholder = spec.stream_hint || 'optional';
+  const apiActive = fields.transport.value.includes('api');
   const credentialsActive = apiActive && !fields.keep_api.checked;
   apiField('api-key-row', spec.key, apiActive, credentialsActive, credentialsActive);
   apiField('api-secret-row', spec.secret, apiActive && !!spec.secret, credentialsActive,
@@ -61,8 +113,9 @@ function renderTransport() {
   apiField('api-domain-row', 'Sending domain', apiActive && !!spec.domain, apiActive && !!spec.domain);
   apiField('api-region-row', null, apiActive && !!spec.region);
   apiField('api-account-row', spec.account, apiActive && !!spec.account, apiActive && !!spec.account);
-  apiField('api-smtp-account-row', spec.smtpAccount, apiActive && !!spec.smtpAccount,
-    apiActive && !!spec.smtpAccount);
+  apiField('api-smtp-account-row', spec.smtp_account, apiActive && !!spec.smtp_account,
+    apiActive && !!spec.smtp_account);
+  apiField('api-stream-row', spec.stream, apiActive && !!spec.stream, false);
   result.textContent = '';
 }
 fields.keep_api.onchange = renderTransport;
@@ -70,15 +123,16 @@ fields.transport.onchange = () => {
   if (fields.adapter.value === 'onesignal' && fields.transport.value !== 'api') fields.adapter.value = '';
   renderTransport();
 };
-fields.adapter.onchange = () => {
+function adapterChanged() {
   fields.keep_api.checked = fields.consent.checked = false;
-  for (const key of ['api_key','api_secret','api_domain','api_account_id','api_smtp_account','app_id']) {
+  for (const key of ['api_key','api_secret','api_domain','api_account_id','api_smtp_account','api_stream','app_id']) {
     fields[key].value = '';
   }
-  fields.api_region.value = 'global';
   if (fields.adapter.value === 'onesignal') fields.transport.value = 'api';
   renderTransport();
-};
+}
+for (const name of ['api_domain', 'api_account_id', 'api_stream']) fields[name].oninput = renderTransport;
+fields.api_region.onchange = renderTransport;
 
 function slug(label) {
   return label.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 64);
@@ -91,9 +145,7 @@ function domainOf(text) {
 }
 function fill(p) {
   clearLookup();
-  for (const option of fields.adapter.options) {
-    option.hidden = !!p.adapter && !!option.value && option.value !== p.adapter;
-  }
+  discoveredApi = null;
   fields.display_name.value = p.label;
   fields.slug.value = slug(p.label);
   fields.host.value = p.host || '';
@@ -101,8 +153,8 @@ function fill(p) {
   fields.mode.value = p.mode || 'starttls';
   fields.transport.value = p.api_only ? 'api' : p.adapter ? 'api_smtp' : 'smtp';
   fields.adapter.value = p.adapter || '';
-  fields.adapter.onchange();
   fields.api_region.value = p.api_region || 'global';
+  adapterChanged();
   fields.username.value = p.username || '';
   fields.password.value = '';
   hint.textContent = `${p.label} · ${p.hint || 'Verify the discovered gateway before entering credentials.'}`;
@@ -176,10 +228,45 @@ discoverButton.onclick = async () => {
     if (lookupId === id) discoverButton.disabled = false;
   }
 };
+discoverApiButton.onclick = async () => {
+  const url = fields.search.value.trim();
+  if (!url) { hint.textContent = 'Enter a provider website or OpenAPI URL to inspect.'; return; }
+  discoverApiButton.disabled = true;
+  apiDiscovery.textContent = 'Looking for a public OpenAPI document…';
+  try {
+    const discovered = await api('/discover-api?url=' + encodeURIComponent(url));
+    apiDiscovery.replaceChildren();
+    for (const check of discovered.checks) {
+      const line = document.createElement('div');
+      line.textContent = `${check.source} · ${check.status}`;
+      apiDiscovery.append(line);
+    }
+    for (const operation of discovered.operations || []) {
+      const use = document.createElement('button');
+      use.type = 'button';
+      use.className = 'btn';
+      use.textContent = `Use API draft: ${operation.label}`;
+      use.onclick = () => {
+        fields.adapter.value = 'discovered';
+        fields.transport.value = 'api';
+        fields.display_name.value ||= 'Discovered API';
+        fields.slug.value ||= slug(fields.display_name.value);
+        rememberDiscovered({...operation, state:'draft'});
+        adapterChanged();
+        hint.textContent = `Draft from ${discovered.source}. Save it disabled. Testing sends one real email.`;
+      };
+      apiDiscovery.append(use);
+    }
+  } catch (e) {
+    apiDiscovery.textContent = e.message;
+  } finally {
+    discoverApiButton.disabled = false;
+  }
+};
 async function openProvider(name) {
   editing = name;
+  discoveredApi = null;
   form.reset();
-  for (const option of fields.adapter.options) option.hidden = false;
   hint.textContent = result.textContent = '';
   editor.querySelector('#editor-title').textContent = name ? 'Edit provider' : 'Add provider';
   fields.slug.readOnly = editor.querySelector('#choose-provider').hidden = !!name;
@@ -206,8 +293,10 @@ async function openProvider(name) {
         fields.api_region.value = p.api.region || 'global';
         fields.api_account_id.value = p.api.account_id || '';
         fields.api_smtp_account.value = p.api.smtp_account || '';
+        fields.api_stream.value = p.api.stream || '';
         fields.app_id.value = p.api.app_id || '';
         fields.consent.checked = p.api.allow_subscriptions;
+        if (p.api.discovered) rememberDiscovered(p.api.discovered);
         fields.keep_api.checked = true;
         editor.querySelector('#keep-api-row').hidden = false;
       }
@@ -239,7 +328,9 @@ function payload() {
   }
   return JSON.stringify({
     name:fields.slug.value, display_name:fields.display_name.value.trim(),
-    priority:Number(fields.priority.value), enabled:fields.enabled.checked,
+    priority:Number(fields.priority.value),
+    enabled:fields.adapter.value === 'discovered' && discoveredApi?.state !== 'approved'
+      ? false : fields.enabled.checked,
     transport, quota_unit:fields.unit.value, limits, preset_domain:smtp && fields.preset.value.trim() || null,
     keep_credentials:smtp && fields.keep.checked, keep_api_key:useApi && fields.keep_api.checked,
     api:useApi ? {adapter:fields.adapter.value, key:fields.keep_api.checked ? 'stored' : fields.api_key.value,
@@ -247,6 +338,8 @@ function payload() {
       domain:fields.api_domain.value.trim() || null, region:fields.api_region.value,
       account_id:fields.api_account_id.value.trim() || null,
       smtp_account:fields.api_smtp_account.value.trim() || null,
+      stream:fields.api_stream.value.trim() || null,
+      discovered:fields.adapter.value === 'discovered' ? discoveredApi : null,
       app_id:one ? fields.app_id.value : null, allow_subscriptions:one && fields.consent.checked,
       timeout_seconds:Number(fields.api_timeout.value)} : null,
     smtp:smtp ? {host:fields.host.value.trim(),port:Number(fields.port.value),
@@ -283,6 +376,23 @@ async function manageProvider(name, action, method='smtp') {
       const res = await api(`/providers/${name}/${action}?method=${method}`,{method:'POST'});
       if (action === 'test') return alert(tested(res));
     }
+    location.reload();
+  } catch (e) { alert(e.message); }
+}
+
+async function testDiscovered(name) {
+  const recipient = prompt('Recipient address. This sends one real email now; it is not a connection probe.');
+  if (!recipient) return;
+  try {
+    await api(`/providers/${name}/test-discovered`, {method:'POST', body:JSON.stringify({test_recipient:recipient})});
+    location.reload();
+  } catch (e) { alert(e.message); }
+}
+
+async function approveDiscovered(name) {
+  if (!confirm('Approve this tested API contract? Editing it requires a new test.')) return;
+  try {
+    await api(`/providers/${name}/approve-discovered`, {method:'POST'});
     location.reload();
   } catch (e) { alert(e.message); }
 }
