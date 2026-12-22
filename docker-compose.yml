@@ -8,6 +8,7 @@ services:
     #   postgres:
     #     condition: service_healthy
     image: ghcr.io/operator-training-academy/smtp-switch:${SMTP_SWITCH_VERSION:-latest}
+    container_name: smtp-switch
     restart: unless-stopped
     expose:
       - "${SMTP_PORT:-2525}"
