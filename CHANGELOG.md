@@ -5,7 +5,7 @@ All notable changes to this project are documented here. The format is based on
 follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reaches a
 tagged release.
 
-## 0.2.0 — unreleased
+## 0.3.0 — unreleased
 
 ### Added
 
@@ -17,6 +17,12 @@ tagged release.
 - Encrypted dashboard providers, provider discovery, connection tests, YAML import,
   recipient accounting and monthly reset dates through the last day of the month.
 - Local demo with two SMTP sinks and a development Compose override.
+- Fixed-origin transactional REST adapters for SMTP2GO, SendPulse, Brevo, Mailjet,
+  Mailtrap, Resend, Mailgun, Elastic Email, AhaSend, MailerSend, Postmark, EmailLabs,
+  and OneSignal. The dashboard now collects and encrypts the credentials each adapter
+  requires, with adapter-specific submission and response validation.
+- Provider API regression coverage for credential requirements, request payloads and
+  confirmed acceptance or rejection responses.
 
 ### Changed
 
@@ -26,6 +32,11 @@ tagged release.
   default to loopback.
 - Upgrades require a persistent `SMTP_SWITCH_MASTER_KEY`. To retain file-managed
   providers, enable the optional YAML mount. The sample is now in `docs/examples/`.
+- The proxy Compose override no longer advertises `SMTP_HOSTNAME`. The SMTP network
+  override exclusively provides that alias, allowing Nginx Proxy Manager dashboard
+  access and SMTP application traffic to use separate Docker networks.
+- Provider and networking documentation now describe the supported REST adapters,
+  required credentials, and the isolated proxy/SMTP Compose layout.
 
 ## 0.1.0 — initial alpha
 

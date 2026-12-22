@@ -1,10 +1,7 @@
 services:
   smtp-switch:
     networks:
-      proxy_network:
-        aliases: ["${SMTP_HOSTNAME:-smtp-switch}"]
-    environment:
-      SMTP_SWITCH_INGRESS__DOCKER_HOST: ${SMTP_HOSTNAME:-smtp-switch}
+      proxy_network: {}
 
 networks:
   proxy_network:

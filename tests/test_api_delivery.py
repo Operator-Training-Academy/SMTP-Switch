@@ -173,3 +173,62 @@ async def test_crash_recovery_does_not_replay_pending_handoff(gateway):
     held, attempts = await get_message(msg.id)
     assert held.status == "uncertain" and held.provider_used == "backup"
     assert attempts[0].result == "uncertain" and not sink.count
+
+
+@pytest.mark.parametrize(
+    ("adapter", "credentials", "expected_field"),
+    [
+        ("sendpulse", {"secret": "secret"}, "email"),
+        ("brevo", {}, "sender"),
+        ("mailjet", {"secret": "secret"}, "Messages"),
+        ("mailtrap", {}, "from"),
+        ("mailgun", {"domain": "mg.example.test"}, "from"),
+        ("elasticemail", {}, "Recipients"),
+        ("ahasend", {"account_id": "account"}, "recipients"),
+        ("mailersend", {}, "from"),
+        ("postmark", {}, "From"),
+        ("emaillabs", {"secret": "secret", "smtp_account": "smtp-account"}, "smtpAccount"),
+    ],
+)
+def test_named_adapter_payloads(adapter: str, credentials: dict[str, str], expected_field: str):
+    api = ProviderAPI(adapter=adapter, key="key", **credentials)
+    body = http.payload(api, RAW, ORIGIN, [TO])
+
+    assert body is not None
+    assert expected_field in body
+
+
+@pytest.mark.parametrize(
+    ("adapter", "credentials"),
+    [
+        ("sendpulse", {}),
+        ("mailjet", {}),
+        ("mailgun", {}),
+        ("ahasend", {}),
+        ("emaillabs", {"secret": "secret"}),
+    ],
+)
+def test_named_adapter_required_credentials(adapter: str, credentials: dict[str, str]):
+    with pytest.raises(ValidationError):
+        ProviderAPI(adapter=adapter, key="key", **credentials)
+
+
+@pytest.mark.parametrize(
+    ("adapter", "data", "headers", "result"),
+    [
+        ("brevo", {"messageId": "brevo-1"}, {}, "sent"),
+        ("mailjet", {"Messages": [{"Status": "success", "To": [{"MessageID": 1}]}]}, {}, "sent"),
+        ("mailtrap", {"success": True, "message_ids": ["mailtrap-1"]}, {}, "sent"),
+        ("sendpulse", {"result": True, "data": {"id": "sendpulse-1"}}, {}, "sent"),
+        ("postmark", {"ErrorCode": 0, "MessageID": "postmark-1"}, {}, "sent"),
+        ("mailersend", {}, {"x-message-id": "mailersend-1"}, "sent"),
+        ("mailjet", {"Messages": [{"Status": "error"}]}, {}, "rejected"),
+        ("sendpulse", {"result": False}, {}, "rejected"),
+    ],
+)
+def test_named_adapter_response_classification(
+    adapter: str, data: dict, headers: dict[str, str], result: str,
+):
+    outcome = http.classify(adapter, 200, data, "", headers)
+
+    assert outcome.classification == result

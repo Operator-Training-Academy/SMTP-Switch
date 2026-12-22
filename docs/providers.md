@@ -7,15 +7,29 @@ records need no changes. Dashboard secrets stay encrypted with `SMTP_SWITCH_MAST
 | Adapter | API input | Setup |
 |---|---|---|
 | [SMTP2GO](https://developers.smtp2go.com/reference/send-mime-email) | Base64 of the original MIME message, `fastaccept: false` | Key with MIME sending permission |
+| [SendPulse](https://sendpulse.com/integrations/api/smtp) | Plain text and HTML body | OAuth client ID and client secret |
+| [Brevo](https://developers.brevo.com/reference/sendtransacemail) | Plain text and HTML body | Transactional API key |
+| [Mailjet](https://dev.mailjet.com/email/reference/send-emails/) | Plain text and HTML body | API key and secret key |
+| [Mailtrap](https://api-docs.mailtrap.io/docs/mailtrap-api-docs/1cd36ca1ad66c-send-email) | Plain text and HTML body | Sending API token |
 | [Resend](https://resend.com/docs/api-reference/emails/send-email) | Text, HTML, simple alternatives and file attachments | Sending API key |
+| [Mailgun](https://documentation.mailgun.com/docs/mailgun/api-reference/openapi-final/tag/Messages/) | Plain text, HTML and file attachments | Sending API key and verified sending domain |
+| [Elastic Email](https://elasticemail.com/developers/api-documentation) | Plain text and HTML body | API key |
+| [AhaSend](https://ahasend.com/docs/api) | Plain text and HTML body | API key and account ID |
+| [MailerSend](https://developers.mailersend.com/api/v1/email.html) | Plain text and HTML body | Sending API token |
+| [Postmark](https://postmarkapp.com/developer/api/email-api) | Plain text and HTML body | Server API token |
+| [EmailLabs](https://docs.emaillabs.io/) | Plain text and HTML body | API key, API secret and SMTP account |
 | [OneSignal](https://documentation.onesignal.com/reference/email) | Single HTML body or escaped plain text | App ID, App API key and explicit consent to create subscriptions for new addresses; API only |
+
+Provider adapters are fixed to this list; the dashboard does not accept a custom API URL.
+Choose the provider's region when its account is regional. Maileroo and TurboSMTP remain
+SMTP-only because their transactional REST submission contracts are not included here.
 
 Choose **API first** or **SMTP first** for dual accounts. Use the credentials for the
 same upstream account in both sections. A single provider ID shares quotas and concurrency;
 separate IDs do not share counters. **Test API** calls a non-sending endpoint and may
 require extra read permissions. It cannot prove the sender or key is authorized to send.
 
-All three APIs require one envelope recipient matching the single visible To address
+All API adapters require one envelope recipient matching the single visible To address
 and an envelope sender matching From. Cc, Bcc, resent mail or envelope mismatches
 need SMTP. Structured adapters also skip signatures, unsupported headers and MIME
 structures. Use SMTP for strict header, bounce or MIME preservation. Incompatible

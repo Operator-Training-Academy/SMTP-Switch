@@ -119,10 +119,13 @@ def build_config(ctx, body: ProviderForm, existing: str | None = None) -> Provid
     if existing and (not old or existing != cfg.name or existing not in ctx.registry.managed):
         raise HTTPException(409, "Only saved dashboard providers can be edited")
     if body.keep_api_key:
-        if (not cfg.api or not old or not old.api or cfg.api.adapter != old.api.adapter
-                or cfg.api.app_id != old.api.app_id):
-            raise HTTPException(422, "Re-enter API key after changing provider or App ID")
+        if not cfg.api or not old or not old.api:
+            raise HTTPException(422, "Re-enter API credentials after changing provider settings")
+        fields = ("adapter", "domain", "region", "account_id", "smtp_account", "app_id")
+        if any(getattr(cfg.api, field) != getattr(old.api, field) for field in fields):
+            raise HTTPException(422, "Re-enter API credentials after changing provider settings")
         cfg.api.key = old.api.key
+        cfg.api.secret = old.api.secret
     if not smtp:
         if body.preset_domain or body.keep_credentials:
             raise HTTPException(422, "This method has no SMTP settings")
@@ -190,7 +193,7 @@ async def detail(request: Request, name: str, user: str = Depends(require_user))
     cfg = reg.get(name)
     if not cfg or name not in reg.managed:
         raise HTTPException(404, "Unknown dashboard provider")
-    data = cfg.model_dump(exclude={"smtp": {"password", "username"}, "api": {"key"}})
+    data = cfg.model_dump(exclude={"smtp": {"password", "username"}, "api": {"key", "secret"}})
     data["enabled"] = reg.is_enabled(name)
     # Some services use API keys as SMTP usernames. Do not send either field back.
     data["authenticated"] = bool(cfg.smtp and cfg.smtp.username)

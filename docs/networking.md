@@ -24,6 +24,14 @@ preserve the Host header, enable HTTPS and Force SSL, and set `WEB_PUBLIC_ORIGIN
 the exact browser origin, e.g. `https://smtp-admin.example.com`. SMTP clients connect
 directly to the gateway. Restrict access to the dashboard and metrics at the proxy.
 
+For a separate dashboard and SMTP network, append both `compose.proxy.yml` and
+`compose.smtp-network.yml`. The proxy override attaches only the `smtp-switch` service
+to `PROXY_NETWORK`; it does not advertise `SMTP_HOSTNAME` there. The SMTP-network
+override attaches the service to `SMTP_NETWORK` and advertises `SMTP_HOSTNAME` only on
+that network. This lets NPM reach `smtp-switch:8080` while application containers use
+the SMTP hostname only inside the SMTP network. Set `SMTP_ALLOWED_IPS` to the actual
+SMTP-network subnet, not the proxy-network subnet.
+
 `SMTP_PORT` is the listener port. The ports override maps `SMTP_BIND_ADDRESS` and
 `SMTP_EXTERNAL_PORT` to that listener. Set `SMTP_EXTERNAL_HOST` to a reachable DNS name.
 For example bind to a private LAN address, publish port 587 and keep `WEB_BIND_ADDRESS`

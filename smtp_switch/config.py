@@ -178,11 +178,25 @@ DEMO_API_ENABLED = False
 
 class ProviderAPI(BaseModel):
     model_config = {"extra": "forbid"}
-    adapter: Literal["smtp2go", "resend", "onesignal", "demo"]
+    adapter: Literal[
+        "smtp2go", "sendpulse", "brevo", "mailjet", "mailtrap", "resend", "mailgun",
+        "elasticemail", "ahasend", "mailersend", "postmark", "emaillabs", "onesignal", "demo",
+    ]
     key: str = Field(repr=False, min_length=1, max_length=4096, pattern=r"^[!-~]+$")
+    secret: str | None = Field(default=None, repr=False, min_length=1, max_length=4096,
+                               pattern=r"^[!-~]+$")
+    domain: str | None = None
+    region: Literal["global", "us", "eu"] = "global"
+    account_id: str | None = Field(default=None, max_length=255, pattern=r"^[!-~]+$")
+    smtp_account: str | None = Field(default=None, max_length=255, pattern=r"^[!-~]+$")
     app_id: UUID | None = None
     allow_subscriptions: bool = False
     timeout_seconds: int = Field(default=30, ge=1, le=120)
+
+    @field_validator("domain")
+    @classmethod
+    def _domain(cls, value: str | None) -> str | None:
+        return advertised_host(value) if value else None
 
     @model_validator(mode="after")
     def consent(self) -> ProviderAPI:
@@ -192,6 +206,14 @@ class ProviderAPI(BaseModel):
             raise ValueError("Invalid simulator scenario or simulator not enabled")
         if self.adapter == "onesignal" and not (self.app_id and self.allow_subscriptions):
             raise ValueError("OneSignal requires an App ID and explicit subscription consent")
+        if self.adapter in {"sendpulse", "mailjet", "emaillabs"} and not self.secret:
+            raise ValueError(f"{self.adapter} requires an API secret")
+        if self.adapter == "mailgun" and not self.domain:
+            raise ValueError("Mailgun requires a sending domain")
+        if self.adapter == "ahasend" and not self.account_id:
+            raise ValueError("AhaSend requires an account ID")
+        if self.adapter == "emaillabs" and not self.smtp_account:
+            raise ValueError("EmailLabs requires an SMTP account")
         return self
 
 

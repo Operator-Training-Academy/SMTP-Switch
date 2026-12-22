@@ -14,6 +14,32 @@ function clearLookup() {
 }
 let editing, catalog = [];
 
+const apiSpecs = {
+  smtp2go: {key:'API key'},
+  sendpulse: {key:'Client ID', secret:'Client secret'},
+  brevo: {key:'API key'},
+  mailjet: {key:'API key', secret:'Secret key'},
+  mailtrap: {key:'API token', region:true},
+  resend: {key:'API key'},
+  mailgun: {key:'API key', domain:true, region:true},
+  elasticemail: {key:'API key'},
+  ahasend: {key:'API key', account:'Account ID'},
+  mailersend: {key:'API token'},
+  postmark: {key:'Server token'},
+  emaillabs: {key:'Application key', secret:'Authorization key', smtpAccount:'SMTP account'},
+  onesignal: {key:'REST API key'},
+  demo: {key:'Scenario'},
+};
+
+function apiField(row, label, active, required = false, editable = active) {
+  const element = editor.querySelector('#' + row);
+  const input = element.querySelector('input, select');
+  element.hidden = !active;
+  input.disabled = !editable;
+  input.required = active && required;
+  if (label) element.querySelector('span')?.replaceChildren(label);
+}
+
 function renderTransport() {
   const method = fields.transport.value;
   const one = fields.adapter.value === 'onesignal';
@@ -26,7 +52,17 @@ function renderTransport() {
     : fields.adapter.selectedOptions[0]?.dataset.url || '';
   editor.querySelector('#probe').hidden = !method.includes('smtp');
   editor.querySelector('#probe-api').hidden = !method.includes('api');
-  fields.api_key.disabled = fields.keep_api.checked;
+  const spec = apiSpecs[fields.adapter.value] || {key:'API key'};
+  const apiActive = method.includes('api');
+  const credentialsActive = apiActive && !fields.keep_api.checked;
+  apiField('api-key-row', spec.key, apiActive, credentialsActive, credentialsActive);
+  apiField('api-secret-row', spec.secret, apiActive && !!spec.secret, credentialsActive,
+    credentialsActive);
+  apiField('api-domain-row', 'Sending domain', apiActive && !!spec.domain, apiActive && !!spec.domain);
+  apiField('api-region-row', null, apiActive && !!spec.region);
+  apiField('api-account-row', spec.account, apiActive && !!spec.account, apiActive && !!spec.account);
+  apiField('api-smtp-account-row', spec.smtpAccount, apiActive && !!spec.smtpAccount,
+    apiActive && !!spec.smtpAccount);
   result.textContent = '';
 }
 fields.keep_api.onchange = renderTransport;
@@ -36,7 +72,10 @@ fields.transport.onchange = () => {
 };
 fields.adapter.onchange = () => {
   fields.keep_api.checked = fields.consent.checked = false;
-  fields.api_key.value = fields.app_id.value = '';
+  for (const key of ['api_key','api_secret','api_domain','api_account_id','api_smtp_account','app_id']) {
+    fields[key].value = '';
+  }
+  fields.api_region.value = 'global';
   if (fields.adapter.value === 'onesignal') fields.transport.value = 'api';
   renderTransport();
 };
@@ -52,14 +91,18 @@ function domainOf(text) {
 }
 function fill(p) {
   clearLookup();
+  for (const option of fields.adapter.options) {
+    option.hidden = !!p.adapter && !!option.value && option.value !== p.adapter;
+  }
   fields.display_name.value = p.label;
   fields.slug.value = slug(p.label);
   fields.host.value = p.host || '';
   fields.port.value = p.port || 587;
   fields.mode.value = p.mode || 'starttls';
-  fields.transport.value = p.api_only ? 'api' : 'smtp';
-  fields.adapter.value = p.adapter || ({'smtp2go.com':'smtp2go','resend.com':'resend','onesignal.com':'onesignal'}[p.domain] || '');
+  fields.transport.value = p.api_only ? 'api' : p.adapter ? 'api_smtp' : 'smtp';
+  fields.adapter.value = p.adapter || '';
   fields.adapter.onchange();
+  fields.api_region.value = p.api_region || 'global';
   fields.username.value = p.username || '';
   fields.password.value = '';
   hint.textContent = `${p.label} · ${p.hint || 'Verify the discovered gateway before entering credentials.'}`;
@@ -136,6 +179,7 @@ discoverButton.onclick = async () => {
 async function openProvider(name) {
   editing = name;
   form.reset();
+  for (const option of fields.adapter.options) option.hidden = false;
   hint.textContent = result.textContent = '';
   editor.querySelector('#editor-title').textContent = name ? 'Edit provider' : 'Add provider';
   fields.slug.readOnly = editor.querySelector('#choose-provider').hidden = !!name;
@@ -158,6 +202,10 @@ async function openProvider(name) {
       if (p.api) {
         fields.adapter.value = p.api.adapter;
         fields.api_timeout.value = p.api.timeout_seconds;
+        fields.api_domain.value = p.api.domain || '';
+        fields.api_region.value = p.api.region || 'global';
+        fields.api_account_id.value = p.api.account_id || '';
+        fields.api_smtp_account.value = p.api.smtp_account || '';
         fields.app_id.value = p.api.app_id || '';
         fields.consent.checked = p.api.allow_subscriptions;
         fields.keep_api.checked = true;
@@ -194,7 +242,11 @@ function payload() {
     priority:Number(fields.priority.value), enabled:fields.enabled.checked,
     transport, quota_unit:fields.unit.value, limits, preset_domain:smtp && fields.preset.value.trim() || null,
     keep_credentials:smtp && fields.keep.checked, keep_api_key:useApi && fields.keep_api.checked,
-    api:useApi ? {adapter:fields.adapter.value, key:fields.keep_api.checked ? 'accept' : fields.api_key.value,
+    api:useApi ? {adapter:fields.adapter.value, key:fields.keep_api.checked ? 'stored' : fields.api_key.value,
+      secret:fields.keep_api.checked ? 'stored' : fields.api_secret.value || null,
+      domain:fields.api_domain.value.trim() || null, region:fields.api_region.value,
+      account_id:fields.api_account_id.value.trim() || null,
+      smtp_account:fields.api_smtp_account.value.trim() || null,
       app_id:one ? fields.app_id.value : null, allow_subscriptions:one && fields.consent.checked,
       timeout_seconds:Number(fields.api_timeout.value)} : null,
     smtp:smtp ? {host:fields.host.value.trim(),port:Number(fields.port.value),

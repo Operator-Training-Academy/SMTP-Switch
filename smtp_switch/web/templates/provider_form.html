@@ -33,8 +33,13 @@
         <label>API timeout (seconds)<input name="api_timeout" type="number" min="1" max="120" required value="30"></label>
       </div>
       <small id="api-url"></small>
-      <label id="keep-api-row" hidden><input name="keep_api" type="checkbox"> Keep stored API key</label>
-      <label>API key<input name="api_key" type="password" autocomplete="new-password" required></label>
+        <label id="keep-api-row" hidden><input name="keep_api" type="checkbox"> Keep stored API credentials</label>
+        <label id="api-key-row"><span>API key</span><input name="api_key" type="password" autocomplete="new-password" required></label>
+        <label id="api-secret-row" hidden><span>API secret</span><input name="api_secret" type="password" autocomplete="new-password"></label>
+        <label id="api-domain-row" hidden><span>Sending domain</span><input name="api_domain" autocomplete="off"></label>
+        <label id="api-region-row" hidden>Region<select name="api_region"><option value="global">Global</option><option value="us">US</option><option value="eu">EU</option></select></label>
+        <label id="api-account-row" hidden><span>Account ID</span><input name="api_account_id" autocomplete="off"></label>
+        <label id="api-smtp-account-row" hidden><span>SMTP account</span><input name="api_smtp_account" autocomplete="off"></label>
       <fieldset id="onesignal-fields">
         <label>OneSignal App ID<input name="app_id" required></label>
         <label><input name="consent" type="checkbox" required> I authorize OneSignal to create email subscriptions for previously unknown addresses.</label>
