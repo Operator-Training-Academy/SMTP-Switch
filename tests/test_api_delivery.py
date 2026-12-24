@@ -214,6 +214,16 @@ def test_named_adapter_required_credentials(adapter: str, credentials: dict[str,
         ProviderAPI(adapter=adapter, key="key", **credentials)
 
 
+def test_regional_probes_do_not_use_the_global_host():
+    eu = ProviderAPI(adapter="mailtrap", key="key", region="eu")
+    assert http._probe_target(eu) == ("GET", "https://eu.mailtrap.io/api/accounts")
+    assert http._probe_target(ProviderAPI(adapter="mailtrap", key="key")) == (
+        "GET", "https://mailtrap.io/api/accounts",
+    )
+    echo = http._probe_target(ProviderAPI(adapter="smtp2go", key="key", region="eu"))
+    assert echo == ("POST", "https://eu-api.smtp2go.com/v3/api/echo")
+
+
 def test_emaillabs_contract_and_response():
     api = ProviderAPI(adapter="emaillabs", key="app", secret="auth", smtp_account="1.smtp")
     body = http.payload(api, RAW, ORIGIN, [TO])

@@ -22,8 +22,10 @@ records need no changes. Dashboard secrets stay encrypted with `SMTP_SWITCH_MAST
 
 Built-in adapters are fixed and reviewed. Choosing a preset fills its endpoint and
 shows only the credentials that adapter needs. SMTP2GO can use the global, US, EU, EEA
-or AU API host. Mailgun and Mailtrap can use their EU hosts. Mailtrap `bulk` uses the
-bulk API host; Postmark defaults to the `outbound` stream. Maileroo and TurboSMTP remain
+or AU API host. Mailgun and Mailtrap can use their EU hosts. Mailtrap Test API reads
+`/api/accounts` on `mailtrap.io` or `eu.mailtrap.io`; it does not call the send endpoint.
+Mailtrap `bulk` uses the bulk API host; Postmark defaults to the `outbound` stream.
+Maileroo and TurboSMTP remain
 SMTP-only because their transactional REST submission contracts are not included here.
 
 ## Unknown providers

@@ -66,6 +66,7 @@ API_SPECS: dict[str, dict[str, Any]] = {
 ENDPOINTS = {adapter: spec["endpoint"] for adapter, spec in API_SPECS.items()}
 PROBES = {
     "smtp2go": ("POST", "https://api.smtp2go.com/v3/api/echo"),
+    "mailtrap": ("GET", "https://mailtrap.io/api/accounts"),
     "resend": ("GET", "https://api.resend.com/domains"),
     "onesignal": ("GET", "https://api.onesignal.com/notifications?app_id={app_id}&limit=1"),
     "emaillabs": ("OPTIONS", "https://api.emaillabs.io/v2.1/email/smtpAccount"),
@@ -110,6 +111,22 @@ def _endpoint(api: ProviderAPI) -> str:
     if api.adapter == "mailtrap" and api.stream == "bulk":
         url = url.replace("send.api", "bulk.api")
     return url.format(domain=api.domain or "", account_id=api.account_id or "")
+
+
+def _probe_target(api: ProviderAPI) -> tuple[str, str] | None:
+    """Non-sending credential check. Never use a live send endpoint."""
+    if api.adapter not in PROBES:
+        return None
+    method, url = PROBES[api.adapter]
+    url = url.format(app_id=api.app_id)
+    if api.adapter == "smtp2go":
+        regional = {"us": "us-api.smtp2go.com", "eu": "eu-api.smtp2go.com",
+                    "eea": "eu2-api.smtp2go.com", "au": "au-api.smtp2go.com"}
+        if api.region in regional:
+            url = url.replace("api.smtp2go.com", regional[api.region])
+    if api.adapter == "mailtrap" and api.region == "eu":
+        url = url.replace("://mailtrap.io", "://eu.mailtrap.io")
+    return method, url
 
 
 async def _sendpulse_token(api: ProviderAPI) -> str | None:
@@ -625,11 +642,10 @@ async def probe(api: ProviderAPI) -> bool:
         return False
     if api.adapter == "sendpulse":
         return True
-    if api.adapter in PROBES:
-        method, url = PROBES[api.adapter]
-        url = url.format(app_id=api.app_id)
-    else:
+    target = _probe_target(api)
+    if target is None:
         return False
+    method, url = target
     try:
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=10)) as client, \
                 client.request(method, url, headers=auth, allow_redirects=False,

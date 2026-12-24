@@ -5,7 +5,15 @@ All notable changes to this project are documented here. The format is based on
 follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reaches a
 tagged release.
 
-## 0.4.1 — unreleased
+## 0.4.2 — unreleased
+
+### Fixed
+
+- Mailtrap Test API follows the selected region. An EU token is checked at
+  `https://eu.mailtrap.io/api/accounts` instead of the global host, which rejects it.
+  SMTP2GO's non-sending echo probe uses the same regional host as sending.
+
+## 0.4.1
 
 ### Fixed
 
