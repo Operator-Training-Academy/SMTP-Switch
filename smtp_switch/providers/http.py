@@ -67,6 +67,8 @@ ENDPOINTS = {adapter: spec["endpoint"] for adapter, spec in API_SPECS.items()}
 PROBES = {
     "smtp2go": ("POST", "https://api.smtp2go.com/v3/api/echo"),
     "mailtrap": ("GET", "https://mailtrap.io/api/accounts"),
+    "mailjet": ("GET", "https://api.mailjet.com/v3/REST/sender"),
+    "elasticemail": ("GET", "https://api.elasticemail.com/v5/domains"),
     "resend": ("GET", "https://api.resend.com/domains"),
     "onesignal": ("GET", "https://api.onesignal.com/notifications?app_id={app_id}&limit=1"),
     "emaillabs": ("OPTIONS", "https://api.emaillabs.io/v2.1/email/smtpAccount"),

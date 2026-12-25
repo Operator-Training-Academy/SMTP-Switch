@@ -222,6 +222,10 @@ def test_regional_probes_do_not_use_the_global_host():
     )
     echo = http._probe_target(ProviderAPI(adapter="smtp2go", key="key", region="eu"))
     assert echo == ("POST", "https://eu-api.smtp2go.com/v3/api/echo")
+    mailjet = ProviderAPI(adapter="mailjet", key="key", secret="secret")
+    assert http._probe_target(mailjet) == ("GET", "https://api.mailjet.com/v3/REST/sender")
+    elastic = ProviderAPI(adapter="elasticemail", key="key")
+    assert http._probe_target(elastic) == ("GET", "https://api.elasticemail.com/v5/domains")
 
 
 def test_emaillabs_contract_and_response():

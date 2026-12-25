@@ -5,7 +5,20 @@ All notable changes to this project are documented here. The format is based on
 follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reaches a
 tagged release.
 
-## 0.4.2 — unreleased
+## 0.4.3 — unreleased
+
+### Fixed
+
+- Mailjet Test API checks `GET /v3/REST/sender` and Elastic Email Test API checks
+  `GET /v5/domains`. Neither probe calls a live send endpoint. Elastic Email sending
+  stays on API v5.
+
+### Changed
+
+- Provider cards are more compact. The list can be sorted by routing priority, name,
+  or least remaining daily or monthly quota.
+
+## 0.4.2
 
 ### Fixed
 

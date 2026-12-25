@@ -105,6 +105,18 @@ button:disabled, input:disabled { opacity: .6; cursor: default; }
 #guide-values button { margin-left: 8px; }
 #password-note { color: var(--warn); }
 .card header { flex-wrap: wrap; overflow-wrap: anywhere; }
+.provider-toolbar { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
+.provider-toolbar p { margin: 0; }
+.provider-toolbar label { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 13px; }
+.provider-list { display: grid; gap: 8px; margin-top: 10px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr)); }
+.provider-card { padding: 10px 12px; margin: 0; }
+.provider-card h2 { font-size: 15px; }
+.provider-card h2 small, .provider-card .endpoint, .provider-card details { display: block; font-size: 12px; }
+.provider-card p { margin: 6px 0; }
+.provider-card .quota { margin: 6px 0; }
+.provider-card .actions { margin-top: 8px; gap: 6px; }
+.provider-card .btn { font-size: 12px; padding: 3px 8px; }
+.provider-card summary { cursor: pointer; color: var(--accent); }
 @media (max-width:760px) {
   .topbar { flex-wrap: wrap; gap: 10px; }
   .topbar nav { order: 2; width: 100%; flex-wrap: wrap; }

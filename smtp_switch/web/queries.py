@@ -89,6 +89,8 @@ async def provider_overview(ctx: RuntimeContext) -> list[dict[str, Any]]:
                 entry["resets_at"] = reset.isoformat() + "Z"
                 entry["reset_label"] = reset.strftime("%d %b %Y, %H:%M UTC").lstrip("0")
             windows.append(entry)
+        period = [item["headroom"] for item in windows
+                  if item["window"] in {"per_day", "per_month"}]
         methods = cfg.transport.split("_")
         states = {t: breaker_snap.get(health_key(cfg.name, t), {}) for t in methods}
         bs = states[methods[0]]
@@ -114,6 +116,7 @@ async def provider_overview(ctx: RuntimeContext) -> list[dict[str, Any]]:
                           and available and not cooling),
             "blocking_window": check.blocking_window,
             "windows": windows,
+            "quota_remaining": min(period) if period else None,
             "transport": " → ".join(methods).upper(),
             "methods": {t: states[t].get("status", "closed") for t in methods},
             "cooldown": ctx.breaker.cooldowns.get(cfg.name) if cooling else None,

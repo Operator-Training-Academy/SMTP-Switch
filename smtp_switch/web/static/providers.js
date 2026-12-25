@@ -1,3 +1,24 @@
+const providerSort = document.querySelector('#provider-sort');
+function sortProviders() {
+  const list = document.querySelector('#provider-list');
+  if (!list || !providerSort) return;
+  const key = providerSort.value;
+  const cards = [...list.querySelectorAll('.provider-card')];
+  const value = card => {
+    if (key === 'name') return card.dataset.name || '';
+    if (key === 'quota') return card.dataset.quota === '' ? Number.POSITIVE_INFINITY : Number(card.dataset.quota);
+    return Number(card.dataset.priority);
+  };
+  cards.sort((a, b) => {
+    const left = value(a);
+    const right = value(b);
+    if (typeof left === 'string') return left.localeCompare(right) || a.id.localeCompare(b.id);
+    return left - right || (a.dataset.name || '').localeCompare(b.dataset.name || '');
+  });
+  for (const card of cards) list.append(card);
+}
+if (providerSort) providerSort.onchange = sortProviders;
+
 const editor = document.querySelector('#provider-editor');
 const form = editor.querySelector('form');
 const fields = form.elements;

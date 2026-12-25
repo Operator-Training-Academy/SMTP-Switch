@@ -5,56 +5,68 @@
   {%- endif -%}
 {%- endmacro %}
 {% block content %}
-{% if can_save %}
-<button class="btn primary" onclick="openProvider()">+ Add provider</button>
-{% else %}
-<p>Set <code>SMTP_SWITCH_MASTER_KEY</code> and restart to enable encrypted provider storage.</p>
-{% endif %}
+<div class="provider-toolbar">
+  {% if can_save %}
+  <button class="btn primary" onclick="openProvider()">+ Add provider</button>
+  {% else %}
+  <p>Set <code>SMTP_SWITCH_MASTER_KEY</code> and restart to enable encrypted provider storage.</p>
+  {% endif %}
+  {% if providers %}
+  <label>Sort
+    <select id="provider-sort">
+      <option value="priority">Priority</option>
+      <option value="name">Name</option>
+      <option value="quota">Quota remaining</option>
+    </select>
+  </label>
+  {% endif %}
+</div>
 {% include 'provider_form.html' %}
+<div id="provider-list" class="provider-list">
 {% for p in providers %}
-<section class="card" id="{{ p.name }}">
+<section class="card provider-card" id="{{ p.name }}" data-priority="{{ p.priority }}" data-name="{{ p.display_name|lower }}" data-quota="{{ '' if p.quota_remaining is none else p.quota_remaining }}">
   <header>
     <h2>{{ p.display_name }} <small>priority {{ p.priority }} · {{ p.transport }}{% if p.smtp_host %} · {{ p.smtp_host }} · {{ p.tls_mode }}{% endif %}</small></h2>
     <span class="pill {{ p.breaker }}">{{ p.breaker }}</span>
     {% if p.enabled %}<span class="pill ok">enabled</span>{% else %}<span class="pill off">disabled</span>{% endif %}
   </header>
    {% if p.api_endpoint %}
-   <p>{{ p.api_endpoint }} · {% for method,state in p.methods.items() %}<span class="pill {{ state }}">{{ method|upper }}: {{ state }}</span> {% endfor %}</p>
+   <p class="endpoint">{{ p.api_endpoint }} · {% for method,state in p.methods.items() %}<span class="pill {{ state }}">{{ method|upper }}: {{ state }}</span> {% endfor %}</p>
    {% endif %}
    {% if p.api_state %}<p><span class="pill">API {{ p.api_state }}</span></p>{% endif %}
-  {% if p.cooldown %}<p class="error">Account paused until {{ p.cooldown.strftime('%d %b %Y %H:%M:%S UTC') }}</p>{% endif %}
+  {% if p.cooldown %}<p class="error">Paused until {{ p.cooldown.strftime('%d %b %Y %H:%M UTC') }}</p>{% endif %}
 
   <div class="limits">
-  {% for w in p.windows %}
-    {% if w.resets_at is defined %}
+  {% for w in p.windows if w.window in ['per_day', 'per_month'] %}
     <div class="quota">
       <div class="quota-label">
-        <span><strong>{{ 'Daily' if w.window == 'per_day' else 'Monthly' }} quota</strong> · {{ '{:,}'.format(w.used) }} / {{ '{:,}'.format(w.limit) }} used</span>
+        <span>{{ 'Daily' if w.window == 'per_day' else 'Monthly' }} · {{ '{:,}'.format(w.used) }} / {{ '{:,}'.format(w.limit) }} used</span>
         <strong>{{ '{:,}'.format(w.headroom) }} left</strong>
       </div>
       <div class="bar" aria-hidden="true">
         <span style="width: {{ [100, 100 * w.used / w.limit] | min }}%"></span>
       </div>
-      {% if w.window == 'per_month' %}
-      <small>Reset schedule: {{ reset_schedule(p.month_reset_day) }}</small><br>
-      {% endif %}
-      <small>Next reset: <time datetime="{{ w.resets_at }}">{{ w.reset_label }}</time></small>
     </div>
-    {% else %}
+  {% else %}<p><small>No daily or monthly quota</small></p>{% endfor %}
+  </div>
+  <details>
+    <summary>Details</summary>
+    {% for w in p.windows if w.window not in ['per_day', 'per_month'] %}
     <div class="bar" title="{{ w.window }}">
       <span style="width: {{ (100 * w.used / w.limit) if w.limit else 0 }}%"></span>
-      <em>{{ w.window }}: {{ w.used }} / {{ w.limit }} (headroom {{ w.headroom }})</em>
+      <em>{{ w.window }}: {{ w.used }} / {{ w.limit }}</em>
     </div>
-    {% endif %}
-  {% else %}<p><small>no rate limits configured</small></p>{% endfor %}
-  </div>
-
-  <p>
-    ID: {{ p.name }} · Quota per {{ p.quota_unit }} · In-flight: {{ p.inflight }} ·
-    Consecutive failures: {{ p.consecutive_failures }} ·
-    Last success: {{ p.last_success_at or '-' }} ·
-    Last failure: {{ p.last_failure_at or '-' }}
-  </p>
+    {% endfor %}
+    {% for w in p.windows if w.resets_at is defined %}
+    <small>Next reset: <time datetime="{{ w.resets_at }}">{{ w.reset_label }}</time>{% if w.window == 'per_month' %} · Reset schedule: {{ reset_schedule(p.month_reset_day) }}{% endif %}</small><br>
+    {% endfor %}
+    <small>
+      ID {{ p.name }} · per {{ p.quota_unit }} · in-flight {{ p.inflight }} ·
+      failures {{ p.consecutive_failures }} ·
+      success {{ p.last_success_at or '-' }} ·
+      failure {{ p.last_failure_at or '-' }}
+    </small>
+  </details>
 
   <div class="actions">
     {% if p.managed %}
@@ -79,5 +91,6 @@
 {% else %}
 <p>No providers yet. Add an SMTP gateway to start routing queued messages.</p>
 {% endfor %}
+</div>
 <script defer src="/static/providers.js?v={{ version }}"></script>
 {% endblock %}

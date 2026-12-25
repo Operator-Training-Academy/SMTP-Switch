@@ -13,6 +13,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 
+from smtp_switch import __version__
 from smtp_switch.db.session import ping
 from smtp_switch.logging_setup import get_logger
 from smtp_switch.runtime import RuntimeContext
@@ -22,6 +23,7 @@ log = get_logger("web.app")
 
 _HERE = Path(__file__).parent
 TEMPLATES = Jinja2Templates(directory=str(_HERE / "templates"))
+TEMPLATES.env.globals["version"] = __version__
 
 
 @asynccontextmanager
