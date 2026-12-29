@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -400,14 +401,25 @@ class Dispatcher:
             status = {sender.SENT: MessageStatus.SENT, sender.REJECTED: MessageStatus.DEADLETTER,
                       sender.UNCERTAIN: MessageStatus.UNCERTAIN}.get(result.classification)
             if status:
+                cfg = self.registry.get(attempt.provider or "")
+                tracked = bool(cfg and cfg.tracking == "auto")
+                values = {
+                    "status": status, "provider_used": attempt.provider, "claimed_at": None,
+                    "sent_at": utcnow() if result.ok else None,
+                    "last_error": None if result.ok else result.detail,
+                }
+                if result.ok and tracked:
+                    values["provider_status"] = "awaiting update"
                 await db.execute(update(Message).where(Message.id == attempt.message_id).values(
-                    status=status, provider_used=attempt.provider, claimed_at=None,
-                    sent_at=utcnow() if result.ok else None,
-                    last_error=None if result.ok else result.detail,
-                ))
+                    **values))
             else:
                 await db.execute(update(Message).where(Message.id == attempt.message_id).values(
                     provider_used=None))
+        from smtp_switch.tracking import record_switch
+        if result.ok:
+            await record_switch(attempt.message_id, "sent", result.detail)
+        elif result.classification == sender.UNCERTAIN:
+            await record_switch(attempt.message_id, "uncertain", result.detail)
         if result.classification == sender.REJECTED:
             MESSAGES_DEADLETTERED.labels(reason="rejected").inc()
 
@@ -425,6 +437,8 @@ class Dispatcher:
             if bump_attempts:
                 values["attempts"] = Message.attempts + 1
             await db.execute(update(Message).where(Message.id == message_id).values(**values))
+        from smtp_switch.tracking import record_switch
+        await record_switch(message_id, "retrying", last_error)
 
     async def _deadletter(
         self, message_id: int, reason: str, detail: str | None, *, code: int | None = None,
@@ -440,15 +454,66 @@ class Dispatcher:
                 )
             )
         MESSAGES_DEADLETTERED.labels(reason=reason).inc()
+        from smtp_switch.tracking import record_switch
+        await record_switch(message_id, "dead letter", detail)
         log.warning("message_deadlettered", message_id=message_id, reason=reason,
                     code=code, detail=(detail or "")[:200])
 
     # ------------------------------------------------------------------ housekeeping
+    async def _poll_delivery(self) -> None:
+        import aiohttp
+        from sqlalchemy import select
+
+        from smtp_switch.db.models import Handoff, Message
+        from smtp_switch.db.session import session_scope
+        from smtp_switch.providers import http
+        from smtp_switch.tracking import poll_deadline, poll_url, record_provider
+
+        async with session_scope() as db:
+            rows = list((await db.execute(select(Message).where(
+                Message.status == "sent", Message.provider_status == "awaiting update",
+            ).limit(5))).scalars())
+            pending = [(row.id, row.provider_used, row.sent_at) for row in rows]
+        for message_id, provider, sent_at in pending:
+            cfg = self.registry.get(provider or "")
+            if not cfg or cfg.tracking != "auto" or not cfg.api or not sent_at:
+                continue
+            if utcnow() > poll_deadline(cfg.api.adapter, sent_at):
+                await record_provider(message_id, provider or "provider", "unknown",
+                                      detail="Tracking window ended")
+                continue
+            async with session_scope() as db:
+                remote = await db.scalar(select(Handoff.remote_id).join(
+                    DeliveryAttempt, DeliveryAttempt.id == Handoff.attempt_id).where(
+                    DeliveryAttempt.message_id == message_id).order_by(
+                    DeliveryAttempt.attempt_no.desc()).limit(1))
+            url = poll_url(cfg.api.adapter, remote or "", cfg.api.account_id or "", cfg.api.region)
+            if not url:
+                continue
+            auth = await http.headers(cfg.api)
+            if not auth:
+                continue
+            try:
+                timeout = aiohttp.ClientTimeout(total=10)
+                async with aiohttp.ClientSession(timeout=timeout) as client, client.get(
+                        url, headers=auth, allow_redirects=False) as response:
+                    if not 200 <= response.status < 300:
+                        continue
+                    data = await response.json(content_type=None)
+            except (aiohttp.ClientError, OSError, ValueError):
+                continue
+            if isinstance(data, dict):
+                text = json.dumps(data).lower()
+                status = "delivered" if "delivered" in text else "awaiting update"
+                if "bounce" in text:
+                    status = "hard bounce" if "hard" in text else "soft bounce"
+                await record_provider(message_id, provider or "provider", status)
     async def _housekeeping(self) -> None:
         while not self._stopping.is_set():
             try:
                 await asyncio.sleep(60)
                 pruned = await self.rate_limiter.prune()
+                await self._poll_delivery()
                 await self._refresh_gauges()
                 deleted = await self._retention_sweep()
                 if pruned or deleted:

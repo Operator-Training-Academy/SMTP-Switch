@@ -46,9 +46,10 @@ def create_app(ctx: RuntimeContext) -> FastAPI:
 
     app.mount("/static", StaticFiles(directory=str(_HERE / "static")), name="static")
 
-    from smtp_switch.web import admin, api, views
+    from smtp_switch.web import admin, api, views, webhooks
 
     app.include_router(views.router)
+    app.include_router(webhooks.router)
     app.include_router(api.router, prefix="/api")
     app.include_router(admin.router, prefix="/api")
 

@@ -76,6 +76,15 @@
     </div>
     <label>Save as local preset for domain (optional)<input name="preset" placeholder="example.com · excludes credentials and quotas"></label>
     </fieldset>
+    <fieldset id="tracking-fields">
+      <h3>Delivery tracking</h3>
+      <label><input name="track_delivery" type="checkbox"> Receive provider delivery updates</label>
+      <p id="tracking-note"></p>
+      <label>Webhook URL<input name="webhook_url" readonly></label>
+      <input name="webhook_id" type="hidden">
+      <label>Webhook secret<input name="webhook_secret" autocomplete="off"></label>
+      <button type="button" class="btn" id="copy-webhook">Copy URL and secret</button>
+    </fieldset>
     <h3>Routing &amp; limits</h3>
     <small>Lower priorities send first. Blank limits are unlimited. Quota resets at 00:00 UTC.</small>
     <div class="fields">

@@ -11,6 +11,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 from smtp_switch import __version__
 from smtp_switch.db.session import database_info
 from smtp_switch.providers.http import API_SPECS
+from smtp_switch.tracking import status_icon, switch_label
 from smtp_switch.web import queries
 from smtp_switch.web.security import optional_user, require_user
 
@@ -70,13 +71,25 @@ async def messages_page(
 ):
     rows = await queries.list_messages(status=status, q=q, limit=50, offset=offset,
                                        application=application, provider=provider)
+    shown = []
+    for msg in rows:
+        label = switch_label(msg.status, msg.attempts)
+        provider_state = msg.provider_status or "unavailable"
+        icon, tone = status_icon(label, provider_state)
+        shown.append({
+            "id": msg.id, "received_at": msg.received_at,
+            "submitting_account": msg.submitting_account, "from_addr": msg.from_addr,
+            "rcpt_to": msg.rcpt_to, "subject": msg.subject, "attempts": msg.attempts,
+            "provider_used": msg.provider_used, "switch_status": label,
+            "provider_status": provider_state, "icon": icon, "icon_tone": tone,
+        })
     return _tpl(request).TemplateResponse(
         request,
         "messages.html",
         {
             "title": "Messages",
             "user": user,
-            "messages": rows,
+            "messages": shown,
             "status": status or "",
             "q": q or "",
             "application": application or "",

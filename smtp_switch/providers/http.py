@@ -72,6 +72,11 @@ PROBES = {
     "resend": ("GET", "https://api.resend.com/domains"),
     "onesignal": ("GET", "https://api.onesignal.com/notifications?app_id={app_id}&limit=1"),
     "emaillabs": ("OPTIONS", "https://api.emaillabs.io/v2.1/email/smtpAccount"),
+    "ahasend": ("GET", "https://api.ahasend.com/v2/accounts/{account_id}/domains"),
+    "brevo": ("GET", "https://api.brevo.com/v3/account"),
+    "mailgun": ("GET", "https://api.mailgun.net/v3/domains/{domain}"),
+    "mailersend": ("GET", "https://api.mailersend.com/v1/domains"),
+    "postmark": ("GET", "https://api.postmarkapp.com/server"),
 }
 SENDPULSE_TOKEN_URL = "https://api.sendpulse.com/oauth/access_token"
 _SENDPULSE_TOKENS: dict[tuple[str, str], tuple[str, float]] = {}
@@ -120,7 +125,9 @@ def _probe_target(api: ProviderAPI) -> tuple[str, str] | None:
     if api.adapter not in PROBES:
         return None
     method, url = PROBES[api.adapter]
-    url = url.format(app_id=api.app_id)
+    url = url.format(
+        app_id=api.app_id or "", account_id=api.account_id or "", domain=api.domain or "",
+    )
     if api.adapter == "smtp2go":
         regional = {"us": "us-api.smtp2go.com", "eu": "eu-api.smtp2go.com",
                     "eea": "eu2-api.smtp2go.com", "au": "au-api.smtp2go.com"}
@@ -128,6 +135,8 @@ def _probe_target(api: ProviderAPI) -> tuple[str, str] | None:
             url = url.replace("api.smtp2go.com", regional[api.region])
     if api.adapter == "mailtrap" and api.region == "eu":
         url = url.replace("://mailtrap.io", "://eu.mailtrap.io")
+    if api.adapter == "mailgun" and api.region == "eu":
+        url = url.replace("api.mailgun.net", "api.eu.mailgun.net")
     return method, url
 
 
@@ -653,6 +662,9 @@ async def probe(api: ProviderAPI) -> bool:
                 client.request(method, url, headers=auth, allow_redirects=False,
                                json={} if method == "POST" and api.adapter != "mailgun" else None
                                ) as response:
-            return 200 <= response.status < 300 or response.status in (400, 422)
+            ok = 200 <= response.status < 300
+            if method == "POST" and api.adapter == "smtp2go" and response.status in (400, 422):
+                ok = True
+            return ok
     except (OSError, aiohttp.ClientError):
         return False

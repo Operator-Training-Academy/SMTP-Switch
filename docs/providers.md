@@ -28,6 +28,15 @@ Mailtrap `bulk` uses the bulk API host; Postmark defaults to the `outbound` stre
 Maileroo and TurboSMTP remain
 SMTP-only because their transactional REST submission contracts are not included here.
 
+## Delivery tracking
+
+SMTP-Switch always records whether it queued, retried, or handed a message to a
+provider. Provider delivery status is separate and stays unavailable until tracking
+is enabled on that provider. The editor generates a webhook URL and secret. Paste
+both into the provider when it can use a webhook. Elastic Email's free plan has no
+webhooks, so its delivery status has to come from its API. A bounce or deferral
+after acceptance does not make SMTP-Switch send the message again.
+
 ## Unknown providers
 
 A website alone is not enough to infer an API. **Discover API from OpenAPI** reads one

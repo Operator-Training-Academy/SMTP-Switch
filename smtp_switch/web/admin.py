@@ -147,6 +147,21 @@ def lock_discovered(cfg: ProviderConfig, old: ProviderConfig | None) -> Provider
     })
 
 
+def ensure_tracking(cfg: ProviderConfig, old: ProviderConfig | None) -> ProviderConfig:
+    if cfg.tracking == "off":
+        return cfg
+    secret = cfg.webhook_secret
+    if secret in {None, "stored"} and old and old.webhook_secret:
+        secret = old.webhook_secret
+    if not secret or secret == "stored":
+        secret = secrets.token_urlsafe(32)
+    endpoint = cfg.webhook_id or (old.webhook_id if old else None) or secrets.token_urlsafe(12)
+    return cfg.model_copy(update={
+        "tracking": "auto", "webhook_secret": secret, "webhook_id": endpoint,
+        "tracking_adapter": cfg.tracking_adapter or (cfg.api.adapter if cfg.api else None),
+    })
+
+
 def build_config(ctx, body: ProviderForm, existing: str | None = None) -> ProviderConfig:
     cfg = ProviderConfig.model_validate(body.model_dump(exclude={"preset_domain"}))
     smtp = cfg.smtp
@@ -167,7 +182,7 @@ def build_config(ctx, body: ProviderForm, existing: str | None = None) -> Provid
     if not smtp:
         if body.preset_domain or body.keep_credentials:
             raise HTTPException(422, "This method has no SMTP settings")
-        return lock_discovered(cfg, old)
+        return ensure_tracking(lock_discovered(cfg, old), old)
     try:
         if hostname(smtp.host) != smtp.host.lower():
             raise ValueError
@@ -187,7 +202,7 @@ def build_config(ctx, body: ProviderForm, existing: str | None = None) -> Provid
         not smtp.verify_cert or not (smtp.tls or smtp.starttls)
     ):
         raise HTTPException(422, "Public relays require verified TLS")
-    return lock_discovered(cfg, old)
+    return ensure_tracking(lock_discovered(cfg, old), old)
 
 
 async def save(ctx, body, existing=None):
@@ -231,7 +246,11 @@ async def detail(request: Request, name: str, user: str = Depends(require_user))
     cfg = reg.get(name)
     if not cfg or name not in reg.managed:
         raise HTTPException(404, "Unknown dashboard provider")
-    data = cfg.model_dump(exclude={"smtp": {"password", "username"}, "api": {"key", "secret"}})
+    data = cfg.model_dump(exclude={
+        "smtp": {"password", "username"}, "webhook_secret": True,
+        "api": {"key", "secret", "webhook_secret"},
+    })
+    data["tracking_ready"] = bool(cfg.webhook_secret)
     data["enabled"] = reg.is_enabled(name)
     # Some services use API keys as SMTP usernames. Do not send either field back.
     data["authenticated"] = bool(cfg.smtp and cfg.smtp.username)
@@ -264,6 +283,8 @@ async def remove(request: Request, name: str, user: str = Depends(require_user))
 
 async def test_connection(ctx, cfg, method):
     if method == "api" and cfg.api:
+        if cfg.api.adapter in {"discovered", "demo"}:
+            raise HTTPException(422, "No non-sending API check is available for this provider.")
         if not await http.probe(cfg.api):
             raise HTTPException(422, "API probe failed. Check key, read permissions and network.")
         return {"ok": True, "api": True}

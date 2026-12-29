@@ -233,6 +233,10 @@ class ProviderAPI(BaseModel):
     app_id: UUID | None = None
     allow_subscriptions: bool = False
     discovered: DiscoveredAPI | None = None
+    tracking: Literal["off", "auto"] = "off"
+    webhook_id: str | None = Field(default=None, max_length=64, pattern=r"^[A-Za-z0-9_-]+$")
+    webhook_secret: str | None = Field(default=None, repr=False, min_length=8, max_length=255,
+                                       pattern=r"^[!-~]+$")
     timeout_seconds: int = Field(default=30, ge=1, le=120)
 
     @field_validator("domain")
@@ -272,6 +276,11 @@ class ProviderConfig(BaseModel):
     priority: int = 100
     smtp: ProviderSMTP | None = None
     api: ProviderAPI | None = None
+    tracking: Literal["off", "auto"] = "off"
+    tracking_adapter: str | None = Field(default=None, max_length=32)
+    webhook_id: str | None = Field(default=None, max_length=64, pattern=r"^[A-Za-z0-9_-]+$")
+    webhook_secret: str | None = Field(default=None, repr=False, min_length=8, max_length=255,
+                                       pattern=r"^[!-~]+$")
     limits: ProviderLimits = Field(default_factory=ProviderLimits)
 
     @model_validator(mode="after")

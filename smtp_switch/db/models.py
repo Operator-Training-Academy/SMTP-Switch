@@ -67,6 +67,7 @@ class Message(Base):
     provider_used: Mapped[str | None] = mapped_column(String(64))
     sent_at: Mapped[datetime | None] = mapped_column(DateTime)
     claimed_at: Mapped[datetime | None] = mapped_column(DateTime)
+    provider_status: Mapped[str] = mapped_column(String(32), default="unavailable")
 
     attempts_log: Mapped[list[DeliveryAttempt]] = relationship(
         back_populates="message",
@@ -107,6 +108,27 @@ class Handoff(Base):
     token: Mapped[str] = mapped_column(String(36), unique=True)
     http_status: Mapped[int | None] = mapped_column(Integer)
     remote_id: Mapped[str | None] = mapped_column(String(255))
+
+
+class DeliveryEvent(Base):
+    """One SMTP-Switch or provider tracking event. Provider events never resend mail."""
+
+    __tablename__ = "delivery_events"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    message_id: Mapped[int] = mapped_column(
+        ForeignKey("messages.id", ondelete="CASCADE"), index=True
+    )
+    source: Mapped[str] = mapped_column(String(64))
+    status: Mapped[str] = mapped_column(String(32))
+    detail: Mapped[str | None] = mapped_column(Text)
+    recipient: Mapped[str | None] = mapped_column(String(320))
+    external_id: Mapped[str | None] = mapped_column(String(255))
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
+
+    __table_args__ = (
+        Index("ix_delivery_events_source_external", "source", "external_id", unique=True),
+    )
 
 
 class ProviderCooldown(Base):

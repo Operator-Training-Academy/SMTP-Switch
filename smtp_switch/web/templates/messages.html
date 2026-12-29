@@ -14,7 +14,7 @@
 </form>
 
 <table class="grid">
-  <thead><tr><th>ID</th><th>Received</th><th>Application</th><th>From</th><th>To</th><th>Subject</th><th>Status</th><th>Try</th><th>Provider</th></tr></thead>
+  <thead><tr><th>ID</th><th>Received</th><th>Application</th><th>From</th><th>To</th><th>Subject</th><th>Status</th><th>SMTP-Switch</th><th>Provider</th><th>Try</th><th>Route</th></tr></thead>
   <tbody>
   {% for m in messages %}
     <tr>
@@ -24,12 +24,14 @@
       <td>{{ m.from_addr }}</td>
       <td>{{ m.rcpt_to | join(', ') }}</td>
       <td>{{ m.subject or '' }}</td>
-      <td><span class="pill {{ m.status }}">{{ m.status }}</span></td>
+      <td><span class="mark {{ m.icon_tone }}" title="SMTP-Switch: {{ m.switch_status }}&#10;Provider: {{ m.provider_status }}">{{ m.icon }}</span></td>
+      <td>{{ m.switch_status }}</td>
+      <td>{{ m.provider_status }}</td>
       <td>{{ m.attempts }}</td>
       <td>{{ m.provider_used or '' }}</td>
     </tr>
   {% else %}
-    <tr><td colspan="9"><em>no messages</em></td></tr>
+    <tr><td colspan="11"><em>no messages</em></td></tr>
   {% endfor %}
   </tbody>
 </table>

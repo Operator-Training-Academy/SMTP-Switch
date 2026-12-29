@@ -117,6 +117,11 @@ button:disabled, input:disabled { opacity: .6; cursor: default; }
 .provider-card .actions { margin-top: 8px; gap: 6px; }
 .provider-card .btn { font-size: 12px; padding: 3px 8px; }
 .provider-card summary { cursor: pointer; color: var(--accent); }
+.mark { font-size: 16px; letter-spacing: -1px; }
+.mark.wait { color: var(--muted); }
+.mark.warn { color: var(--warn); }
+.mark.bad { color: var(--err); }
+.mark.info { color: var(--accent); }
 @media (max-width:760px) {
   .topbar { flex-wrap: wrap; gap: 10px; }
   .topbar nav { order: 2; width: 100%; flex-wrap: wrap; }

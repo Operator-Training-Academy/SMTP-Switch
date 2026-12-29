@@ -214,6 +214,14 @@ def test_named_adapter_required_credentials(adapter: str, credentials: dict[str,
         ProviderAPI(adapter=adapter, key="key", **credentials)
 
 
+def test_status_icon_does_not_invent_delivery():
+    from smtp_switch.tracking import status_icon
+    assert status_icon("sent", "unavailable") == ("✓", "wait")
+    assert status_icon("dead letter", "delivered") == ("✕", "bad")
+    assert status_icon("sent", "delivered") == ("✓✓", "wait")
+    assert status_icon("sent", "hard bounce") == ("↩", "bad")
+
+
 def test_regional_probes_do_not_use_the_global_host():
     eu = ProviderAPI(adapter="mailtrap", key="key", region="eu")
     assert http._probe_target(eu) == ("GET", "https://eu.mailtrap.io/api/accounts")
@@ -226,6 +234,31 @@ def test_regional_probes_do_not_use_the_global_host():
     assert http._probe_target(mailjet) == ("GET", "https://api.mailjet.com/v3/REST/sender")
     elastic = ProviderAPI(adapter="elasticemail", key="key")
     assert http._probe_target(elastic) == ("GET", "https://api.elasticemail.com/v5/domains")
+    ahasend = ProviderAPI(adapter="ahasend", key="key", account_id="acct")
+    assert http._probe_target(ahasend) == (
+        "GET", "https://api.ahasend.com/v2/accounts/acct/domains",
+    )
+    assert http._probe_target(ProviderAPI(adapter="brevo", key="key")) == (
+        "GET", "https://api.brevo.com/v3/account",
+    )
+    mailgun = ProviderAPI(adapter="mailgun", key="key", domain="mg.example.test", region="eu")
+    assert http._probe_target(mailgun) == (
+        "GET", "https://api.eu.mailgun.net/v3/domains/mg.example.test",
+    )
+    assert http._probe_target(ProviderAPI(adapter="mailersend", key="key")) == (
+        "GET", "https://api.mailersend.com/v1/domains",
+    )
+    assert http._probe_target(ProviderAPI(adapter="postmark", key="key")) == (
+        "GET", "https://api.postmarkapp.com/server",
+    )
+    assert http._probe_target(ProviderAPI(
+        adapter="discovered", key="key", discovered={
+            "endpoint": "https://api.example.com/send", "auth": "bearer",
+            "auth_header": "Authorization",
+            "mapping": {"from": "from", "to": "to", "subject": "subject", "text": "text"},
+            "response_id_path": "id",
+        },
+    )) is None
 
 
 def test_emaillabs_contract_and_response():

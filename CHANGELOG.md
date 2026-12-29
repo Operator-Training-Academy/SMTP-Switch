@@ -5,7 +5,24 @@ All notable changes to this project are documented here. The format is based on
 follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reaches a
 tagged release.
 
-## 0.4.3 — unreleased
+## 0.5.0 — unreleased
+
+### Added
+
+- Each message keeps an SMTP-Switch status and a separate provider delivery status.
+  The Messages status column is an icon computed from both, with the exact text in
+  the following columns. Provider tracking stays unavailable until that provider's
+  webhook is configured. A later provider event never causes another send.
+- Provider editors include delivery tracking. Enabling it generates a webhook URL
+  and secret. Elastic Email is polling-only on the free plan.
+
+### Fixed
+
+- Test API now has a non-sending check for AhaSend, Brevo, Mailgun, MailerSend, and
+  Postmark. Probe URLs include the account ID and domain. Discovered providers do
+  not get a guessed live probe.
+
+## 0.4.3
 
 ### Fixed
 

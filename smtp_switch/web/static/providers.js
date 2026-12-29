@@ -101,6 +101,36 @@ function adapterValue() {
   return adapter.selectedOptions?.[0]?.value || '';
 }
 
+const trackingNotes = {
+  elasticemail: 'Polling only. Free plans do not include webhooks. The secret is unused.',
+  mailgun: 'Paste Mailgun’s Webhook Signing Key over the generated value. US and EU are separate.',
+  resend: 'Paste the Svix signing secret from Resend if it will not accept this generated secret.',
+  postmark: 'Postmark does not sign webhooks. Use this secret as the basic-auth password. Its test must return 200.',
+  brevo: 'Brevo does not sign webhooks. Send this secret in a custom header or as the basic-auth password.',
+  mailjet: 'Mailjet does not sign webhooks. Put this secret in the webhook URL as the basic-auth password.',
+  onesignal: 'OneSignal does not sign webhooks. Send this secret in the Authorization header. Free streams stop at 1,000 events a month.',
+  smtp2go: 'SMTP2GO does not sign webhooks. Send this secret as a bearer or basic-auth header.',
+};
+function renderTracking() {
+  const section = editor.querySelector('#tracking-fields');
+  const adapter = adapterValue();
+  const supported = adapter && adapter !== 'discovered' && adapter !== 'demo';
+  section.hidden = !supported;
+  const note = editor.querySelector('#tracking-note');
+  note.textContent = trackingNotes[adapter] || (supported
+    ? 'Paste this URL and secret into the provider. Signed providers must use this secret or their own signing secret.'
+    : '');
+  const id = fields.webhook_id.value;
+  fields.webhook_url.value = id && fields.slug.value
+    ? `${location.origin}/webhooks/${fields.slug.value}/${id}` : 'Save the provider to create the webhook URL.';
+}
+function ensureTrackingSecret() {
+  if (!fields.track_delivery.checked) return;
+  if (!fields.webhook_id.value) fields.webhook_id.value = crypto.randomUUID().replace(/-/g, '');
+  if (!fields.webhook_secret.value) fields.webhook_secret.value = crypto.randomUUID().replace(/-/g, '');
+  renderTracking();
+}
+
 function renderTransport() {
   let method = fields.transport.value;
   const adapter = adapterValue();
@@ -144,9 +174,17 @@ function renderTransport() {
   apiField('api-smtp-account-row', spec.smtp_account, apiActive && !!spec.smtp_account,
     apiActive && !!spec.smtp_account);
   apiField('api-stream-row', spec.stream, apiActive && !!spec.stream, false);
+  renderTracking();
   result.textContent = '';
 }
 fields.keep_api.onchange = renderTransport;
+fields.track_delivery.onchange = ensureTrackingSecret;
+editor.querySelector('#copy-webhook').onclick = async () => {
+  ensureTrackingSecret();
+  const text = `${fields.webhook_url.value}\n${fields.webhook_secret.value}`;
+  try { await navigator.clipboard.writeText(text); }
+  catch { fields.webhook_secret.select(); }
+};
 fields.transport.onchange = () => {
   if (fields.adapter.value === 'onesignal' && fields.transport.value !== 'api') fields.adapter.value = '';
   renderTransport();
@@ -324,6 +362,8 @@ async function openProvider(name) {
         fields.api_stream.value = p.api.stream || '';
         fields.app_id.value = p.api.app_id || '';
         fields.consent.checked = p.api.allow_subscriptions;
+        fields.track_delivery.checked = p.tracking === 'auto';
+        fields.webhook_id.value = p.webhook_id || '';
         if (p.api.discovered) rememberDiscovered(p.api.discovered);
         fields.keep_api.checked = true;
         editor.querySelector('#keep-api-row').hidden = false;
@@ -370,6 +410,10 @@ function payload() {
       discovered:fields.adapter.value === 'discovered' ? discoveredApi : null,
       app_id:one ? fields.app_id.value : null, allow_subscriptions:one && fields.consent.checked,
       timeout_seconds:Number(fields.api_timeout.value)} : null,
+    tracking:fields.track_delivery.checked ? 'auto' : 'off',
+    tracking_adapter:fields.adapter.value || null,
+    webhook_id:fields.webhook_id.value || null,
+    webhook_secret:fields.webhook_secret.value || (fields.track_delivery.checked ? 'stored' : null),
     smtp:smtp ? {host:fields.host.value.trim(),port:Number(fields.port.value),
       tls:fields.mode.value === 'tls',starttls:fields.mode.value === 'starttls',
       timeout_seconds:Number(fields.timeout_seconds.value),verify_cert:fields.verify_cert?.checked ?? true,
