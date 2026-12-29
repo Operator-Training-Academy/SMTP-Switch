@@ -36,6 +36,7 @@
    {% if p.api_state %}<p><span class="pill">API {{ p.api_state }}</span></p>{% endif %}
   {% if p.cooldown %}<p class="error">Paused until {{ p.cooldown.strftime('%d %b %Y %H:%M UTC') }}</p>{% endif %}
 
+  <small>Delivery tracking: {{ p.tracking_mode }}</small>
   <div class="limits">
   {% for w in p.windows if w.window in ['per_day', 'per_month'] %}
     <div class="quota">

@@ -5,24 +5,64 @@ Provider events update only the provider status. They never queue another send.
 
 from __future__ import annotations
 
-import hashlib
+import base64
 import hmac
+import json
+import time
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import select
+from sqlalchemy import func, or_, select
 
-from smtp_switch.db.models import DeliveryEvent, Handoff, Message
+from smtp_switch.config import ProviderConfig
+from smtp_switch.db.models import DeliveryAttempt, DeliveryEvent, Handoff, Message
 from smtp_switch.db.session import session_scope
+from smtp_switch.providers.catalog import CATALOG
 from smtp_switch.util import utcnow
 
 FAILURES = ("complaint", "blocked", "rejected", "hard bounce", "soft bounce", "deferred")
 PROGRESS = ("clicked", "viewed", "delivered", "awaiting update", "not submitted", "unknown")
-WEBHOOK_PROVIDERS = {
-    "sendpulse", "onesignal", "brevo", "mailjet", "mailtrap", "resend", "smtp2go",
-    "ahasend", "mailersend", "postmark", "mailgun",
+WEBHOOK_AUTH = {
+    "sendpulse": ("custom", "X-Webhook-Secret"),
+    "brevo": ("custom", "X-Webhook-Secret"),
+    "onesignal": ("custom", "X-Webhook-Secret"),
+    "smtp2go": ("bearer", "Authorization"),
+    "mailjet": ("basic", "Authorization"),
+    "postmark": ("basic", "Authorization"),
+    "mailtrap": ("signature", "Mailtrap-Signature"),
+    "mailersend": ("signature", "Signature"),
+    "ahasend": ("signature", "webhook-signature"),
+    "resend": ("signature", "svix-signature"),
+    "mailgun": ("signature", "signature.signature"),
 }
-SIGNED = {"sendpulse", "mailtrap", "resend", "ahasend", "mailersend", "mailgun"}
+WEBHOOK_PROVIDERS = WEBHOOK_AUTH.keys()
 POLL_ONLY = {"elasticemail"}
+
+
+def tracking_adapter(cfg: ProviderConfig) -> str | None:
+    if cfg.api:
+        return cfg.api.adapter
+    if cfg.tracking_adapter or not cfg.smtp:
+        return cfg.tracking_adapter
+    # Older SMTP-only records have no preset ID. Never infer one from a display name.
+    host = cfg.smtp.host.lower().rstrip(".")
+    for preset in CATALOG:
+        adapter = preset.get("adapter")
+        if preset.get("host") == host and isinstance(adapter, str):
+            return adapter
+    return None
+
+
+def tracking_mode(cfg: ProviderConfig) -> str:
+    adapter = tracking_adapter(cfg)
+    webhook = adapter in WEBHOOK_PROVIDERS
+    polling = bool(cfg.api and adapter in POLL_URLS)
+    if not webhook and not polling:
+        return "Unavailable"
+    if cfg.tracking == "off":
+        return "Not configured"
+    if webhook and cfg.webhook_secret and cfg.webhook_id:
+        return "Webhook + API fallback" if polling else "Webhook only"
+    return "Polling only" if polling else "Unavailable"
 
 
 def switch_label(status: str, attempts: int = 0) -> str:
@@ -62,6 +102,12 @@ def status_icon(switch: str, provider: str) -> tuple[str, str]:
 def choose_provider_status(current: str, incoming: str) -> str:
     if current in {"", "unavailable"}:
         return incoming
+    if current == "awaiting update" and incoming == "unknown":
+        return incoming
+    if current in {"soft bounce", "deferred"} and incoming in {"delivered", "viewed", "clicked"}:
+        return incoming
+    if incoming in {"soft bounce", "deferred"} and current in {"delivered", "viewed", "clicked"}:
+        return current
     current_failed = current in FAILURES
     incoming_failed = incoming in FAILURES
     if incoming_failed and not current_failed:
@@ -90,8 +136,9 @@ async def record_provider(
         if external_id and await db.scalar(select(DeliveryEvent.id).where(
                 DeliveryEvent.source == source, DeliveryEvent.external_id == external_id)):
             return False
-        msg = await db.get(Message, message_id)
-        if msg is None:
+        msg = await db.get(Message, message_id, with_for_update=True)
+        if (not msg or msg.status != "sent" or msg.provider_used != source
+                or msg.provider_status == "unavailable"):
             return False
         db.add(DeliveryEvent(
             message_id=message_id, source=source, status=status,
@@ -101,68 +148,132 @@ async def record_provider(
     return True
 
 
-async def message_for_remote(remote_id: str) -> int | None:
+async def message_for_remote(provider: str, remote_id: str, recipient: str | None) -> int | None:
+    """Only match the current accepted handoff. Reused Message-IDs can be ambiguous."""
+    bare = remote_id.strip().removeprefix("<").removesuffix(">")
+    if not bare or len(bare) > 512 or (recipient and len(recipient) > 320):
+        return None
+    ids = (bare, f"<{bare}>")
+    latest = select(func.max(DeliveryAttempt.id)).where(
+        DeliveryAttempt.message_id == Message.id).correlate(Message).scalar_subquery()
+    match = or_(Handoff.remote_id.in_(ids), Handoff.token == bare)
+    if recipient:
+        match = or_(match, (Handoff.transport == "smtp") & Message.message_id_header.in_(ids))
+    stmt = (select(Message.id, Message.rcpt_to).join(DeliveryAttempt, DeliveryAttempt.id == latest)
+            .join(Handoff, Handoff.attempt_id == DeliveryAttempt.id)
+            .where(Message.status == "sent", Message.provider_used == provider,
+                   Message.provider_status != "unavailable", DeliveryAttempt.provider == provider,
+                   DeliveryAttempt.result == "sent", match))
     async with session_scope() as db:
-        attempt_id = await db.scalar(select(Handoff.attempt_id).where(
-            (Handoff.remote_id == remote_id) | (Handoff.token == remote_id)))
-        if attempt_id is None:
-            found = await db.scalar(select(Message.id).where(
-                Message.message_id_header == remote_id))
-            return found
-        from smtp_switch.db.models import DeliveryAttempt
-        return await db.scalar(select(DeliveryAttempt.message_id).where(
-            DeliveryAttempt.id == attempt_id))
+        rows = await db.execute(stmt)
+        matches = [mid for mid, addresses in rows if recipient is None or recipient in addresses]
+        return matches[0] if len(matches) == 1 else None
+
+
+def _fresh(timestamp: str) -> bool:
+    return (timestamp.isascii() and timestamp.isdigit() and len(timestamp) <= 11
+            and abs(time.time() - int(timestamp)) <= 300)
 
 
 def verify_signature(adapter: str, secret: str, body: bytes, headers: dict[str, str]) -> bool:
-    lowered = {key.lower(): value for key, value in headers.items()}
-    supplied = lowered.get("x-webhook-secret") or lowered.get("authorization", "")
-    if supplied == secret or supplied == f"Bearer {secret}":
-        return True
-    if adapter not in SIGNED:
+    if not secret or adapter not in WEBHOOK_AUTH:
         return False
-    digest = hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
-    presented = lowered.get("x-signature") or lowered.get("mailtrap-signature") or lowered.get(
-        "signature") or lowered.get("webhook-signature") or ""
-    presented = presented.removeprefix("sha256=")
-    if adapter == "ahasend":
-        signed = f"{lowered.get('webhook-id', '')}.{lowered.get('webhook-timestamp', '')}.".encode()
-        digest = hmac.new(secret.encode(), signed + body, hashlib.sha256).hexdigest()
+    method, header = WEBHOOK_AUTH[adapter]
+    lowered = {name.lower(): value for name, value in headers.items()}
+    key = secret.encode()
+    presented = lowered.get(header.lower(), "")
+    if method != "signature":
+        # Preserve existing custom headers and bearer tokens for shared-secret providers.
+        supplied = lowered.get("x-webhook-secret") or lowered.get("authorization", "")
+        if hmac.compare_digest(supplied.removeprefix("Bearer ").encode(), key):
+            return True
+        if method == "basic":
+            expected = b"Basic " + base64.b64encode(b"smtp-switch:" + key)
+            return hmac.compare_digest(expected, presented.encode())
+        if adapter != "sendpulse":
+            return False
+        presented = lowered.get("x-signature", "").removeprefix("sha256=")
+    if adapter in {"ahasend", "resend"}:
+        prefix = "svix" if adapter == "resend" else "webhook"
+        event_id = lowered.get(f"{prefix}-id", "")
+        stamp = lowered.get(f"{prefix}-timestamp", "")
+        if not event_id or not _fresh(stamp):
+            return False
+        if adapter == "resend":
+            try:
+                key = base64.b64decode(secret.removeprefix("whsec_"), validate=True)
+            except ValueError:
+                return False
+            if not key:
+                return False
+        signed = f"{event_id}.{stamp}.".encode() + body
+        expected = b"v1," + base64.b64encode(hmac.digest(key, signed, "sha256"))
+        return any(hmac.compare_digest(expected, item) for item in presented.encode().split())
     if adapter == "mailgun":
-        digest = hmac.new(
-            secret.encode(),
-            (lowered.get("timestamp", "") + lowered.get("token", "")).encode(),
-            hashlib.sha256,
-        ).hexdigest()
-        presented = lowered.get("signature", presented)
-    return hmac.compare_digest(digest, presented)
+        try:
+            signature = json.loads(body)["signature"]
+            stamp, token = str(signature["timestamp"]), signature["token"]
+            presented = signature["signature"]
+        except (KeyError, TypeError, ValueError, RecursionError):
+            return False
+        if not (_fresh(stamp) and isinstance(token, str) and token and isinstance(presented, str)):
+            return False
+        # Mailgun signs the timestamp and token, not the event body.
+        body = (stamp + token).encode()
+    return hmac.compare_digest(hmac.digest(key, body, "sha256").hex().encode(), presented.encode())
 
 
 def provider_event(adapter: str, payload: dict) -> tuple[str, str, str | None, str | None] | None:
     """Return status, external id, recipient, and detail. None if the body is not an event."""
+    if adapter == "brevo":
+        status = {
+            "delivered": "delivered", "deferred": "deferred", "softbounce": "soft bounce",
+            "hardbounce": "hard bounce", "spam": "complaint", "blocked": "blocked",
+            "invalid": "rejected", "error": "rejected", "opened": "viewed",
+            "uniqueopened": "viewed", "click": "clicked", "clicked": "clicked",
+        }.get(str(payload.get("event", "")).lower().replace("_", ""))
+        mid, address = payload.get("message-id"), payload.get("email")
+        if not status or not isinstance(mid, str) or not isinstance(address, str) or not address:
+            return None
+        return status, mid, address, str(payload.get("reason") or "")[:240] or None
+    if adapter == "mailgun":
+        data = payload.get("event-data")
+        if not isinstance(data, dict):
+            return None
+        message = data.get("message")
+        fields = message.get("headers") if isinstance(message, dict) else None
+        if not isinstance(fields, dict):
+            return None
+        payload = {**data, "message-id": fields.get("message-id")}
+        if payload.get("event") == "failed" and payload.get("severity") == "temporary":
+            payload["event"] = "deferred"
     event = str(payload.get("event") or payload.get("type") or payload.get("event_type")
                 or payload.get("RecordType") or "").lower()
     raw = payload.get("data")
     nested = raw if isinstance(raw, dict) else {}
     event = event or str(nested.get("type") or "").lower()
-    if not event and isinstance(payload.get("events"), list) and payload["events"]:
-        item = payload["events"][0]
-        if isinstance(item, dict):
-            return provider_event(adapter, item)
     status = _event_status(event)
+    if event == "bounce" and (adapter == "mailtrap" or payload.get("hard_bounce") is True):
+        status = "hard bounce"
     if status is None:
         return None
     remote = str(payload.get("message_id") or payload.get("MessageID") or payload.get("email_id")
+                 or payload.get("message-id")
                  or nested.get("id") or nested.get("message_id") or nested.get("email_id") or "")
     recipient = str(payload.get("email") or payload.get("recipient") or payload.get("rcpt")
+                    or payload.get("Recipient")
                     or nested.get("recipient") or "") or None
     detail = str(payload.get("error") or payload.get("response") or payload.get("Details")
                  or nested.get("reason") or "")[:240] or None
-    return status, remote[:255], recipient, detail
+    return status, remote, recipient, detail
 
 
 def _event_status(event: str) -> str | None:
     text = event.replace("_", " ").replace(".", " ")
+    if "not delivered" in text or "permanent fail" in text:
+        return "rejected"
+    if "temporary fail" in text:
+        return "deferred"
     if any(word in text for word in ("complaint", "spam")):
         return "complaint"
     if "suppress" in text or "block" in text:
@@ -188,8 +299,6 @@ def poll_deadline(adapter: str, sent_at: datetime) -> datetime:
     days = {"mailtrap": 3, "elasticemail": 3, "smtp2go": 5, "mailersend": 1, "mailgun": 1,
             "ahasend": 7, "resend": 30, "postmark": 45, "mailjet": 90, "brevo": 30,
             "sendpulse": 30, "onesignal": 30}.get(adapter, 3)
-    if sent_at.tzinfo is None:
-        sent_at = sent_at.replace(tzinfo=UTC)
     return sent_at + timedelta(days=days)
 
 

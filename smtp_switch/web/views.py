@@ -11,7 +11,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 from smtp_switch import __version__
 from smtp_switch.db.session import database_info
 from smtp_switch.providers.http import API_SPECS
-from smtp_switch.tracking import status_icon, switch_label
+from smtp_switch.tracking import POLL_URLS, WEBHOOK_AUTH, status_icon, switch_label
 from smtp_switch.web import queries
 from smtp_switch.web.security import optional_user, require_user
 
@@ -126,7 +126,8 @@ async def providers_page(request: Request, user: str = Depends(require_user)):
             "user": user,
             "providers": await queries.provider_overview(_ctx(request)),
             "can_save": bool(_ctx(request).registry.cipher),
-            "api_specs": API_SPECS,
+            "api_specs": {key: dict(spec, webhook=WEBHOOK_AUTH.get(key),
+                                    polling=key in POLL_URLS) for key, spec in API_SPECS.items()},
             "version": __version__,
             "private": _ctx(request).settings.web.allow_private_relays,
             "next_priority": max((p.priority for p in _ctx(request).registry.all()), default=0)+10,

@@ -32,8 +32,46 @@ SMTP-only because their transactional REST submission contracts are not included
 
 SMTP-Switch always records whether it queued, retried, or handed a message to a
 provider. Provider delivery status is separate and stays unavailable until tracking
-is enabled on that provider. The editor generates a webhook URL and secret. Paste
-both into the provider when it can use a webhook. Elastic Email's free plan has no
+is enabled on that provider. Open **Providers → Edit → Delivery tracking**. For
+SMTP-only providers the editor uses the saved preset or an exact match against
+a built-in SMTP hostname. Webhook-only tracking needs no REST credentials.
+
+Expand **Setup instructions** for the selected provider's steps and documentation.
+Copy generated credentials before saving. Later edits show a placeholder; leave
+the field blank to keep the stored secret. Changing the secret also requires
+updating the other end of the connection.
+
+| Provider | What to configure |
+|---|---|
+| SendPulse, Brevo, OneSignal | Custom header `X-Webhook-Secret` with the generated value, no prefix |
+| SMTP2GO | `Authorization` with **Copy header value** (includes `Bearer `), or **Copy token** for a token-only field |
+| Mailjet, Postmark | HTTP Basic: username `smtp-switch` and **Copy password**. For a full `Authorization` field use **Copy header value** instead. |
+| Mailtrap, MailerSend | Paste the provider's signing secret into SMTP-Switch. The provider sends `Mailtrap-Signature` or `Signature` automatically. |
+| Resend, AhaSend | Paste the complete signing secret including its prefix. Forward the provider's ID, timestamp and signature headers unchanged. |
+| Mailgun | Paste the Webhook Signing Key. Mailgun signs the timestamp and token in the JSON `signature` object. |
+
+For **SendPulse**, open **Account settings → Webhooks → Add webhook**. Paste the
+public HTTPS URL. Under [Additional headers → Add header](https://sendpulse.com/knowledge-base/app-directory/outgoing-webhooks#add-headers),
+put `X-Webhook-Secret` in **Name** and the copied secret in **Value**. Leave
+`X-Signature` to SendPulse. Choose events under **SMTP**, save both settings,
+then use **Edit → Test request**. Reopen the provider editor to check **Last
+webhook received**. This includes authenticated JSON tests; **Last matched
+webhook** requires an event linked to a retained message.
+
+For **Brevo** (`smtp-relay.brevo.com`), check **Receive provider delivery updates**.
+Copy the URL and generated secret before saving. In Brevo, add a transactional
+webhook using the public HTTPS URL and individual JSON events. Set the custom
+header name to `X-Webhook-Secret` and paste the secret as its value, without a
+`Bearer` prefix. Save the provider in SMTP-Switch before testing. Copying the URL
+later preserves the secret. To replace it, choose **Regenerate secret**, copy it,
+save, and update Brevo's header.
+
+Check **Last matched webhook** in the editor after sending a message. Brevo must
+report a matching SMTP queue identifier or original `Message-ID` and the envelope
+recipient. Missing, rewritten or ambiguous IDs can prevent a match. HTTP 200 alone
+does not confirm a match. SMTP queue IDs are never used as API lookup IDs.
+
+Elastic Email's free plan has no
 webhooks, so its delivery status has to come from its API. A bounce or deferral
 after acceptance does not make SMTP-Switch send the message again.
 

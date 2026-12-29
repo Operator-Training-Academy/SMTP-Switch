@@ -5,7 +5,25 @@ All notable changes to this project are documented here. The format is based on
 follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reaches a
 tagged release.
 
-## 0.5.0 — unreleased
+## 0.5.1 — unreleased
+
+### Added
+
+- Provider-specific webhook instructions, copyable header names and values,
+  and separate timestamps for received and matched callbacks. Signed callbacks
+  use provider-issued keys; Mailjet and Postmark support HTTP Basic authentication.
+
+### Fixed
+
+- SMTP-only providers retain their tracking settings across edits. Older records
+  can recover the preset from an exact SMTP hostname match, including Brevo.
+- Provider cards show the tracking mode. The editor separates URL copying from
+  secret rotation and shows the most recent matched webhook.
+- Webhooks now match accepted submissions by provider and message identifier,
+  checking the recipient when supplied. Ambiguous matches are ignored. SMTP
+  queue IDs are kept out of REST polling. Invalid webhook credentials return 401.
+
+## 0.5.0
 
 ### Added
 

@@ -101,34 +101,88 @@ function adapterValue() {
   return adapter.selectedOptions?.[0]?.value || '';
 }
 
-const trackingNotes = {
-  elasticemail: 'Polling only. Free plans do not include webhooks. The secret is unused.',
-  mailgun: 'Paste Mailgun’s Webhook Signing Key over the generated value. US and EU are separate.',
-  resend: 'Paste the Svix signing secret from Resend if it will not accept this generated secret.',
-  postmark: 'Postmark does not sign webhooks. Use this secret as the basic-auth password. Its test must return 200.',
-  brevo: 'Brevo does not sign webhooks. Send this secret in a custom header or as the basic-auth password.',
-  mailjet: 'Mailjet does not sign webhooks. Put this secret in the webhook URL as the basic-auth password.',
-  onesignal: 'OneSignal does not sign webhooks. Send this secret in the Authorization header. Free streams stop at 1,000 events a month.',
-  smtp2go: 'SMTP2GO does not sign webhooks. Send this secret as a bearer or basic-auth header.',
+const webhookGuides = {
+  sendpulse: ['https://sendpulse.com/knowledge-base/app-directory/outgoing-webhooks#add-headers',
+    'SendPulse → Account settings → Webhooks → Add webhook. Paste the public HTTPS URL. Under Additional headers → Add header, copy the name into Name and the secret into Value. SendPulse sets X-Signature automatically. Select events under SMTP, save, then use Edit → Test request.'],
+  brevo: ['https://developers.brevo.com/docs/how-to-use-webhooks',
+    'Brevo → Integrations → Webhooks. Add a transactional webhook, select individual events and copy the name and value into a custom header.'],
+  onesignal: ['https://documentation.onesignal.com/docs/en/event-streams',
+    'OneSignal → Data → Event Streams. Create a stream for email events. Add the custom header and include the message ID and event type in the JSON body.'],
+  smtp2go: ['https://developers.smtp2go.com/docs/setup-a-webhook',
+    'SMTP2GO → Settings → Webhooks. Choose JSON. For a full Authorization header use Copy header value. For a token-only field use Copy token.'],
+  mailjet: ['https://dev.mailjet.com/docs/email-api/webhooks/webhooks-overview',
+    'Mailjet → Account preferences → Event Tracking. Configure the HTTPS callback for each event. Use HTTP Basic with the username and password shown here.'],
+  postmark: ['https://postmarkapp.com/developer/webhooks/webhooks-overview',
+    'Postmark → Server → Message Stream → Webhooks. Enter the Basic credentials and test the saved SMTP-Switch endpoint. Expect HTTP 200.'],
+  mailtrap: ['https://docs.mailtrap.io/general/webhooks#webhook-signature-verification',
+    'Mailtrap → Webhooks → Email Live Sending. Choose JSON, the sending stream and domain. Copy the signing secret from the webhook details.'],
+  mailersend: ['https://developers.mailersend.com/guides/setting-up-webhooks',
+    'MailerSend → Email → Domains → Manage → Webhooks. Add the URL, choose activity events and paste the webhook signing secret here.'],
+  ahasend: ['https://ahasend.com/docs/api-reference/webhooks/security',
+    'AhaSend → Webhooks → Add Webhook. Subscribe to transactional events. Paste the complete secret including aha-whsec-. Forward webhook-id and webhook-timestamp with the signature.'],
+  resend: ['https://resend.com/docs/webhooks/verify-webhooks-requests',
+    'Resend → Webhooks → Add Webhook. Select email events. Paste the full Svix signing secret including whsec_. Forward svix-id and svix-timestamp with the signature.'],
+  mailgun: ['https://documentation.mailgun.com/docs/mailgun/user-manual/webhooks/securing-webhooks',
+    'Choose the correct US or EU region. Copy the Webhook Signing Key from Settings → API Security. Mailgun sends the signature in the JSON body.'],
 };
+let storedWebhookSecret = false;
+function randomKey() {
+  return Array.from(crypto.getRandomValues(new Uint8Array(24)),
+    byte => byte.toString(16).padStart(2, '0')).join('');
+}
 function renderTracking() {
   const section = editor.querySelector('#tracking-fields');
   const adapter = adapterValue();
-  const supported = adapter && adapter !== 'discovered' && adapter !== 'demo';
-  section.hidden = !supported;
+  const spec = apiSpecs[adapter] || {};
+  const polling = spec.polling && fields.transport.value.includes('api');
+  const supported = spec.webhook || polling;
+  section.hidden = !editing && !adapter;
+  editor.querySelector('#tracking-toggle').hidden = !supported;
+  if (!supported) fields.track_delivery.checked = false;
+  const active = spec.webhook && fields.track_delivery.checked;
+  editor.querySelector('#webhook-settings').hidden = !active;
   const note = editor.querySelector('#tracking-note');
-  note.textContent = trackingNotes[adapter] || (supported
-    ? 'Paste this URL and secret into the provider. Signed providers must use this secret or their own signing secret.'
-    : '');
+  const mode = spec.webhook ? (polling ? 'Webhook + API fallback' : 'Webhook only') : 'Polling only';
+  note.textContent = supported ? mode + (adapter === 'elasticemail' ? ' · Requires ViewReports permission.' : '')
+    : 'Provider tracking is unavailable for this connection. SMTP-Switch still records submissions.';
+  fields.webhook_secret.required = active && !storedWebhookSecret;
+  fields.webhook_secret.disabled = !active;
+  if (!active) return;
+  const [method, header] = spec.webhook;
+  const signed = method === 'signature';
+  const basic = method === 'basic';
+  const bearer = method === 'bearer';
+  if (!fields.webhook_id.value) fields.webhook_id.value = randomKey();
+  if (!signed && !storedWebhookSecret && !fields.webhook_secret.value) fields.webhook_secret.value = randomKey();
+  fields.webhook_secret.placeholder = storedWebhookSecret ? 'Stored securely · leave blank to keep' : '';
+  fields.hook_name.value = header;
+  editor.querySelector('#hook-method').textContent = {
+    custom: 'Custom HTTP header', bearer: 'Bearer token', basic: 'HTTP Basic', signature: 'Provider signature',
+  }[method];
+  editor.querySelector('#hook-name-label').textContent = signed
+    ? (adapter === 'mailgun' ? 'Signature field in JSON' : 'Signature header (set automatically)') : 'Header name';
+  editor.querySelector('#hook-value-label').textContent = signed ? 'Signing secret from provider'
+    : basic ? 'Basic password' : bearer ? 'Token (without Bearer)' : 'Header value (webhook secret)';
+  editor.querySelector('#hook-hint').textContent = signed
+    ? 'Paste the provider-issued secret here. The provider generates a new signature for each request.'
+    : (basic ? 'Use username smtp-switch. Copy header value includes Basic and the encoded credentials.'
+      : bearer ? 'Copy header value includes the Bearer prefix.' : 'Paste the value exactly as shown, without Bearer.')
+      + ' Copy new credentials before saving. Stored values cannot be displayed again.';
+  editor.querySelector('#copy-header').hidden = signed;
+  editor.querySelector('#rotate-secret').hidden = signed;
+  editor.querySelector('#copy-secret').hidden = signed;
+  editor.querySelector('#copy-secret').textContent = 'Copy header value';
+  editor.querySelector('#copy-raw').hidden = !basic && !bearer;
+  editor.querySelector('#copy-raw').textContent = basic ? 'Copy password' : 'Copy token';
+  editor.querySelector('#hook-user').hidden = !basic;
+  const [url, steps] = webhookGuides[adapter];
+  editor.querySelector('#hook-docs').href = url;
+  editor.querySelector('#hook-steps').textContent = steps;
+  fields.webhook_secret.oninput();
   const id = fields.webhook_id.value;
   fields.webhook_url.value = id && fields.slug.value
     ? `${location.origin}/webhooks/${fields.slug.value}/${id}` : 'Save the provider to create the webhook URL.';
-}
-function ensureTrackingSecret() {
-  if (!fields.track_delivery.checked) return;
-  if (!fields.webhook_id.value) fields.webhook_id.value = crypto.randomUUID().replace(/-/g, '');
-  if (!fields.webhook_secret.value) fields.webhook_secret.value = crypto.randomUUID().replace(/-/g, '');
-  renderTracking();
+  editor.querySelector('#copy-webhook').disabled = !fields.slug.value;
 }
 
 function renderTransport() {
@@ -178,18 +232,42 @@ function renderTransport() {
   result.textContent = '';
 }
 fields.keep_api.onchange = renderTransport;
-fields.track_delivery.onchange = ensureTrackingSecret;
-editor.querySelector('#copy-webhook').onclick = async () => {
-  ensureTrackingSecret();
-  const text = `${fields.webhook_url.value}\n${fields.webhook_secret.value}`;
-  try { await navigator.clipboard.writeText(text); }
-  catch { fields.webhook_secret.select(); }
+fields.track_delivery.onchange = fields.slug.oninput = renderTracking;
+fields.webhook_secret.oninput = () => {
+  for (const id of ['copy-secret', 'copy-raw']) {
+    editor.querySelector('#' + id).disabled = !fields.webhook_secret.value;
+  }
 };
+editor.querySelector('#rotate-secret').onclick = () => {
+  if (confirm('Replace the webhook secret on save? Update the provider with the new secret.')) {
+    fields.webhook_secret.value = randomKey();
+    renderTracking();
+  }
+};
+function headerValue() {
+  const [method] = apiSpecs[adapterValue()].webhook;
+  const secret = fields.webhook_secret.value;
+  if (method === 'basic') return 'Basic ' + btoa(`smtp-switch:${secret}`);
+  return method === 'bearer' ? `Bearer ${secret}` : secret;
+}
+for (const [id, getValue] of Object.entries({
+  'copy-webhook': () => fields.webhook_url.value, 'copy-header': () => fields.hook_name.value,
+  'copy-secret': headerValue, 'copy-raw': () => fields.webhook_secret.value,
+  'copy-user': () => fields.hook_user.value,
+})) {
+  editor.querySelector('#' + id).onclick = async () => {
+    const value = getValue();
+    try { await navigator.clipboard.writeText(value); result.textContent = 'Copied.'; }
+    catch { prompt('Copy this value:', value); }
+  };
+}
 fields.transport.onchange = () => {
   if (fields.adapter.value === 'onesignal' && fields.transport.value !== 'api') fields.adapter.value = '';
   renderTransport();
 };
 function adapterChanged() {
+  storedWebhookSecret = fields.track_delivery.checked = false;
+  fields.webhook_id.value = fields.webhook_secret.value = '';
   fields.keep_api.checked = fields.consent.checked = false;
   for (const key of ['api_key','api_secret','api_domain','api_account_id','api_smtp_account','api_stream','app_id']) {
     fields[key].value = '';
@@ -252,6 +330,7 @@ function filterCatalog() {
 fields.search.oninput = filterCatalog;
 fields.display_name.oninput = () => {
   if (!editing) fields.slug.value = slug(fields.display_name.value);
+  renderTracking();
 };
 fields.keep.onchange = () => {
   fields.username.disabled = fields.password.disabled = fields.keep.checked;
@@ -333,6 +412,11 @@ async function openProvider(name) {
   editing = name;
   discoveredApi = null;
   form.reset();
+  storedWebhookSecret = false;
+  fields.webhook_id.value = fields.webhook_secret.value = '';
+  editor.querySelector('#last-webhook').textContent = '';
+  editor.querySelector('#last-received').textContent = '';
+  editor.querySelector('#hook-guide').open = false;
   hint.textContent = result.textContent = '';
   editor.querySelector('#editor-title').textContent = name ? 'Edit provider' : 'Add provider';
   fields.slug.readOnly = editor.querySelector('#choose-provider').hidden = !!name;
@@ -347,13 +431,20 @@ async function openProvider(name) {
       fields.enabled.checked = p.enabled;
       fields.unit.value = p.quota_unit;
       fields.transport.value = p.transport;
+      fields.adapter.value = p.api?.adapter || p.tracking_adapter || '';
+      fields.track_delivery.checked = p.tracking === 'auto';
+      fields.webhook_id.value = p.webhook_id || '';
+      storedWebhookSecret = p.tracking_ready;
+      editor.querySelector('#last-received').textContent = 'Last webhook received: ' +
+        (p.last_webhook_received ? p.last_webhook_received.replace('T', ' ') + ' UTC' : 'None recorded');
+      editor.querySelector('#last-webhook').textContent = 'Last matched webhook: ' +
+        (p.last_webhook ? p.last_webhook.replace('T', ' ') + ' UTC' : 'None recorded');
       if (p.smtp) {
         fields.mode.value = p.smtp.tls ? 'tls' : p.smtp.starttls ? 'starttls' : 'plain';
         if (fields.verify_cert) fields.verify_cert.checked = p.smtp.verify_cert;
         for (const key of ['host','port','timeout_seconds']) fields[key].value = p.smtp[key];
       }
       if (p.api) {
-        fields.adapter.value = p.api.adapter;
         fields.api_timeout.value = p.api.timeout_seconds;
         fields.api_domain.value = p.api.domain || '';
         fields.api_region.value = p.api.region || 'global';
@@ -362,8 +453,6 @@ async function openProvider(name) {
         fields.api_stream.value = p.api.stream || '';
         fields.app_id.value = p.api.app_id || '';
         fields.consent.checked = p.api.allow_subscriptions;
-        fields.track_delivery.checked = p.tracking === 'auto';
-        fields.webhook_id.value = p.webhook_id || '';
         if (p.api.discovered) rememberDiscovered(p.api.discovered);
         fields.keep_api.checked = true;
         editor.querySelector('#keep-api-row').hidden = false;
@@ -413,7 +502,7 @@ function payload() {
     tracking:fields.track_delivery.checked ? 'auto' : 'off',
     tracking_adapter:fields.adapter.value || null,
     webhook_id:fields.webhook_id.value || null,
-    webhook_secret:fields.webhook_secret.value || (fields.track_delivery.checked ? 'stored' : null),
+    webhook_secret:fields.track_delivery.checked && fields.webhook_secret.value || null,
     smtp:smtp ? {host:fields.host.value.trim(),port:Number(fields.port.value),
       tls:fields.mode.value === 'tls',starttls:fields.mode.value === 'starttls',
       timeout_seconds:Number(fields.timeout_seconds.value),verify_cert:fields.verify_cert?.checked ?? true,

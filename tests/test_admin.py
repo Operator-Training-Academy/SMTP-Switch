@@ -8,6 +8,7 @@ import pytest
 from cryptography.fernet import Fernet
 from sqlalchemy import select
 
+from smtp_switch.config import ProviderConfig
 from smtp_switch.db.models import ManagedProvider, Message
 from smtp_switch.db.session import session_scope
 from smtp_switch.main import Application
@@ -63,6 +64,67 @@ async def test_manage_encrypted_provider(dashboard):
     ctx = await node.start()
     assert ctx.registry.get("first").smtp.password == "secretvalue"
     assert not ctx.registry.is_enabled("first")
+
+
+async def test_legacy_smtp_tracking_survives_edit_and_restart(dashboard):
+    node, client = dashboard
+    path = "/api/providers/legacy"
+    data = {"name": "legacy", "priority": 7, "limits": {"per_day": 15}, "smtp": {
+        "host": "smtp-relay.brevo.com", "username": "login", "password": "password",
+    }}
+    # Bypass the current editor to reproduce a record saved before tracking existed.
+    await node.ctx.registry.save(ProviderConfig(**data))
+    form = (await client.get(path)).json()
+    assert form["tracking_adapter"] == "brevo" and form["api"] is None
+    form.update(tracking="auto", keep_credentials=True)
+    assert (await client.put(path, json=form)).status_code == 200
+    cfg = node.ctx.registry.get("legacy")
+    assert cfg.webhook_secret and cfg.webhook_id
+    detail = await client.get(path)
+    assert cfg.webhook_secret not in detail.text and detail.json()["tracking_ready"]
+    page = (await client.get("/providers")).text
+    assert "Delivery tracking: Webhook only" in page and cfg.webhook_secret not in page
+    form = detail.json()
+    form.update(keep_credentials=True, webhook_secret=None, display_name="Brevo SMTP")
+    assert (await client.put(path, json=form)).status_code == 200
+    await node.stop()
+    restored = (await node.start()).registry.get("legacy")
+    assert restored.webhook_secret == cfg.webhook_secret and restored.webhook_id == cfg.webhook_id
+    assert restored.tracking_adapter == "brevo" and restored.tracking == "auto"
+    assert restored.smtp.password == "password" and restored.api is None
+    assert restored.priority == 7 and restored.limits.per_day == 15
+
+
+async def test_sendpulse_test_request_is_received_but_not_matched(dashboard):
+    _, client = dashboard
+    form = {"name": "pulse", "smtp": {"host": "smtp-pulse.com"}, "tracking": "auto",
+            "webhook_secret": "my-secret-value", "webhook_id": "endpoint"}
+    assert (await client.post("/api/providers", json=form)).status_code == 201
+    path = "/webhooks/pulse/endpoint"
+    test = {"event_type": "test"}
+    assert (await client.post(path, json=test)).status_code == 401
+    detail = (await client.get("/api/providers/pulse")).json()
+    assert detail["last_webhook_received"] is None
+    headers = {"X-Webhook-Secret": form["webhook_secret"]}
+    assert (await client.post(path, headers=headers, json=test)).status_code == 200
+    detail = (await client.get("/api/providers/pulse")).json()
+    assert detail["last_webhook_received"] and detail["last_webhook"] is None
+    assert "webhook_secret" not in detail
+
+
+async def test_native_webhook_requires_and_retains_provider_key(dashboard):
+    node, client = dashboard
+    form = {"name": "native", "smtp": {"host": "live.smtp.eu.mailtrap.io"}, "tracking": "auto"}
+    assert (await client.post("/api/providers", json=form)).status_code == 422
+    form["webhook_secret"] = "provider-issued-secret"
+    assert (await client.post("/api/providers", json=form)).status_code == 201
+    path = "/api/providers/native"
+    detail = (await client.get(path)).json()
+    assert "webhook_secret" not in detail
+    assert (await client.put(path, json=detail)).status_code == 200
+    saved = node.ctx.registry.get("native")
+    assert saved.webhook_secret == form["webhook_secret"]
+    assert saved.webhook_id == detail["webhook_id"]
 
 
 async def test_disable_revokes_administrator_access(dashboard):

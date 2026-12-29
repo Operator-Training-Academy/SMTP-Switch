@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/Operator-Training-Academy/SMTP-Switch/actions/workflows/ci.yml/badge.svg)](https://github.com/Operator-Training-Academy/SMTP-Switch/actions/workflows/ci.yml)
 [![Publish to GHCR](https://github.com/Operator-Training-Academy/SMTP-Switch/actions/workflows/ghcr.yml/badge.svg)](https://github.com/Operator-Training-Academy/SMTP-Switch/actions/workflows/ghcr.yml)
-[![Version: 0.5.0 in development](https://img.shields.io/badge/version-0.5.0--dev-blue)](https://github.com/Operator-Training-Academy/SMTP-Switch/releases)
+[![Version: 0.5.1 in development](https://img.shields.io/badge/version-0.5.1--dev-blue)](https://github.com/Operator-Training-Academy/SMTP-Switch/releases)
 [![Container: GHCR](https://img.shields.io/badge/container-GHCR-2496ED?logo=docker&logoColor=white)](https://github.com/Operator-Training-Academy/SMTP-Switch/pkgs/container/smtp-switch)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](pyproject.toml)
@@ -609,7 +609,7 @@ published ports and mounted certificates. Select the location in each applicatio
 #### Updating an installation
 
 Keep the same project directory, `.env`, master key and named volume. Back up the
-volume before upgrading. Set `SMTP_SWITCH_VERSION` to a published tag (e.g. `0.5.0`
+volume before upgrading. Set `SMTP_SWITCH_VERSION` to a published tag (e.g. `0.5.1`
 once released, without a `v`) or leave it at `latest` for the newest release tag.
 
 ```bash
@@ -705,9 +705,8 @@ Report suspected vulnerabilities privately — see [SECURITY.md](SECURITY.md).
 
 - You need **email marketing / campaigns**: list management, templates,
   unsubscribe handling, open/click tracking, engagement analytics. Out of scope.
-- You need **inbound mail**: an MX host, mailbox hosting, or bounce/complaint
-  webhook ingestion. SMTP-Switch is outbound-only and does not consume provider
-  webhooks.
+- You need **inbound mail**: an MX host or mailbox hosting. SMTP-Switch accepts
+  provider callbacks for outbound mail only.
 - You need a **full notification platform**: multi-channel (SMS/push/in-app),
   user preferences, digesting. This is SMTP only.
 - You need **multi-node high availability today**. SMTP-Switch is currently
@@ -727,7 +726,7 @@ flowchart LR
 
 - **Not an SMTP provider / ESP.** It does not deliver to recipient mailservers
   itself; it hands mail to providers that do.
-- **Not an email marketing platform.** No lists, templates, or tracking.
+- **Not an email marketing platform.** No campaign lists or template management.
 - **Not a notification service.** No SMS/push/in-app, no user preferences.
 - **Not an MTA like Postfix/Exim.** No local delivery, no MX role, no alias
   expansion. It is a submission-side switch and queue in front of smarthosts.
@@ -741,7 +740,7 @@ SMTP", concentrating the reliability logic in one place.
 
 **Alpha. Young, tested at the component level, not yet proven at scale.**
 
-- Version `0.5.0` in development. Released `0.3.0` added the first fixed REST adapters.
+- Version `0.5.1` in development.
 - Tests include unit tests for the router, rate limiter, and circuit breaker, plus
   end-to-end tests that run the real ingress server and dispatcher against in-process
   fake SMTP providers and exercise failover, rate-cap spillover, queue-hold when all
@@ -760,7 +759,8 @@ SMTP", concentrating the reliability logic in one place.
   recovery still assume one active gateway, even with PostgreSQL.
 - **No cross-provider deduplication.** Resend and OneSignal support per-request
   idempotency keys. A manual retry starts a new submission.
-- **No bounce or webhook ingestion.** Provider acceptance is not final delivery.
+- **Provider acceptance is not final delivery.** Configure optional [delivery tracking](docs/providers.md#delivery-tracking)
+  under **Providers → Edit**. Supported SMTP-only presets can receive webhooks without an API key.
 - **Provider limits are operator-supplied.** SMTP-Switch does not read live quota
   information from provider APIs.
 - **File changes require a restart.** Providers managed in the dashboard update live.
@@ -783,7 +783,7 @@ show intent and invite input.
 - **Idempotency keys** for at-most-once submission from clients that can supply one.
 - **Provider-specific adapters** (beyond generic SMTP) where an API exposes richer
   quota or status information.
-- **Bounce / webhook ingestion** to feed delivery outcomes back into routing.
+- **Delivery tracking:** expand provider-specific callback and status lookup support.
 - **HA / multi-instance:** shared state (Postgres + a distributed rate limiter) so
   more than one replica can run safely.
 - **Configuration reload** without a restart.

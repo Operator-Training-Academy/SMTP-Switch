@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import ipaddress
+import re
 import socket
 import time
 from dataclasses import dataclass
@@ -180,8 +181,11 @@ async def relay(
         log.info("relay_partial", provider=provider.name, refused=refused)
     log.info("relay_ok", provider=provider.name, response=str(response)[:200],
              partial=bool(refused))
+    # Only use an explicit queue/message identifier, never the entire SMTP reply.
+    match = re.search(r"\b(?:queued as|message[- ]id[:=])\s*(<[^<>\s]{1,253}>|[\w.@+-]{1,255})"
+                      r"(?=\s|$)", str(response), re.IGNORECASE)
     return RelayResult(SENT, 250, str(response)[:500], reached_provider=True,
-                       refused_recipients=refused)
+                       refused_recipients=refused, remote_id=match[1] if match else None)
 
 
 def _format_refused(mapping: dict) -> dict[str, str]:

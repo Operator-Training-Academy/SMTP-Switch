@@ -1,62 +1,84 @@
 """Public provider callbacks. Authenticated by the provider secret, not the dashboard session."""
 
+import hashlib
 import json
 
 from fastapi import APIRouter, HTTPException, Request
-from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
-from smtp_switch.db.models import DeliveryAttempt, Handoff, Message
+from smtp_switch.db.models import Preference
 from smtp_switch.db.session import session_scope
-from smtp_switch.tracking import provider_event, record_provider, verify_signature
+from smtp_switch.tracking import (
+    WEBHOOK_PROVIDERS,
+    message_for_remote,
+    provider_event,
+    record_provider,
+    tracking_adapter,
+    verify_signature,
+)
+from smtp_switch.util import utcnow
 
 router = APIRouter()
 
 
 @router.post("/webhooks/{name}/{endpoint_id}")
 async def receive(request: Request, name: str, endpoint_id: str):
-    body = await request.body()
-    if len(body) > 65536:
-        raise HTTPException(413, "Webhook payload is too large")
     cfg = request.app.state.ctx.registry.get(name)
-    adapter = None
-    if cfg:
-        adapter = cfg.tracking_adapter or (cfg.api.adapter if cfg.api else None)
+    adapter = tracking_adapter(cfg) if cfg else None
     if (not cfg or cfg.tracking == "off" or cfg.webhook_id != endpoint_id or not cfg.webhook_secret
-            or not adapter):
+            or not adapter or adapter not in WEBHOOK_PROVIDERS):
         raise HTTPException(404, "Unknown webhook")
+    body = b""
+    async for chunk in request.stream():
+        if len(body) + len(chunk) > 65536:
+            raise HTTPException(413, "Webhook payload is too large")
+        body += chunk
     headers = dict(request.headers)
     if not verify_signature(adapter, cfg.webhook_secret, body, headers):
         raise HTTPException(401, "Webhook authentication failed")
     try:
         payload = json.loads(body)
-    except ValueError:
+    except (ValueError, RecursionError):
         raise HTTPException(422, "Expected a JSON webhook") from None
-    if not isinstance(payload, dict):
+    if isinstance(payload, dict):
+        events = payload.get("events", [payload]) if adapter == "mailtrap" else [payload]
+    elif adapter == "mailjet" and isinstance(payload, list):
+        events = payload
+    else:
         raise HTTPException(422, "Expected a JSON object")
-    parsed = provider_event(adapter, payload)
-    if parsed is None:
-        return {"ok": True, "ignored": True}
-    status, remote, recipient, detail = parsed
-    message_id = await _message_id(remote, payload)
-    if message_id is None:
-        return {"ok": True, "matched": False}
-    external = headers.get("webhook-id") or None
-    await record_provider(message_id, name, status, detail=detail, recipient=recipient,
-                          external_id=external)
-    return {"ok": True}
+    if not isinstance(events, list) or not all(isinstance(item, dict) for item in events):
+        raise HTTPException(422, "Expected JSON events")
 
-
-async def _message_id(remote: str, payload: dict) -> int | None:
-    candidates = [remote, str(payload.get("message-id") or ""), str(payload.get("MessageID") or "")]
+    # A provider's test callback may be authenticated but have no message identifier.
     async with session_scope() as db:
-        for candidate in [item for item in candidates if item]:
-            attempt_id = await db.scalar(select(Handoff.attempt_id).where(
-                (Handoff.remote_id == candidate) | (Handoff.token == candidate)))
-            if attempt_id is not None:
-                return await db.scalar(select(DeliveryAttempt.message_id).where(
-                    DeliveryAttempt.id == attempt_id))
-            matched = await db.scalar(select(Message.id).where(
-                Message.message_id_header == candidate))
-            if matched is not None:
-                return matched
-    return None
+        insert = sqlite_insert if db.get_bind().dialect.name == "sqlite" else pg_insert
+        value = {"received": utcnow().isoformat(timespec="seconds")}
+        stmt = insert(Preference).values(key=f"webhook:{name}:{endpoint_id}", value=value)
+        await db.execute(stmt.on_conflict_do_update(index_elements=["key"], set_={"value": value}))
+
+    recognized = matched = False
+    for event in events:
+        parsed = provider_event(adapter, event)
+        if parsed is None:
+            continue
+        recognized = True
+        status, remote, recipient, detail = parsed
+        message_id = await message_for_remote(name, remote, recipient)
+        if message_id is None:
+            continue
+        matched = True
+        if adapter == "mailgun":
+            identity = event["signature"]["token"]
+        elif adapter in {"ahasend", "resend"}:
+            identity = headers["svix-id" if adapter == "resend" else "webhook-id"]
+        else:
+            identity = json.dumps(event, sort_keys=True)
+        external = hashlib.sha256(identity.encode()).hexdigest()
+        await record_provider(message_id, name, status, detail=detail, recipient=recipient,
+                              external_id=external)
+    if not recognized:
+        return {"ok": True, "ignored": True}
+    if not matched:
+        return {"ok": True, "matched": False}
+    return {"ok": True}

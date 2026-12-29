@@ -19,6 +19,7 @@ from smtp_switch.db.session import session_scope
 from smtp_switch.dispatch.health import health_key
 from smtp_switch.providers.http import ENDPOINTS
 from smtp_switch.runtime import RuntimeContext
+from smtp_switch.tracking import tracking_mode
 from smtp_switch.util import utcnow
 
 
@@ -102,6 +103,7 @@ async def provider_overview(ctx: RuntimeContext) -> list[dict[str, Any]]:
             "name": cfg.name,
             "display_name": cfg.display_name or cfg.name,
             "managed": cfg.name in ctx.registry.managed,
+            "tracking_mode": tracking_mode(cfg),
             "quota_unit": cfg.quota_unit,
             "month_reset_day": limits.month_reset_day,
             "priority": cfg.priority,

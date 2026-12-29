@@ -130,6 +130,44 @@ async def test_shared_quota_and_handoff(gateway, response, expected):
         await _wait_status(mid, MessageStatus.SENT)
 
 
+async def test_brevo_smtp_webhook_only_matches_unique_accepted_mail(gateway):
+    ctx, sink, client, _, _ = gateway
+    for name in ("primary", "other"):
+        form = provider(name, sink.port, priority=1 if name == "primary" else 2).model_dump()
+        form.update(tracking="auto", tracking_adapter="brevo", webhook_id="callback",
+                    webhook_secret=f"{name}-secret")
+        assert (await client.post("/api/providers", json=form)).status_code == 201
+
+    await _send(ctx.ingress.port)
+    mid = await _only_message_id()
+    sent = await _wait_status(mid, "sent")
+    assert sent.provider_status == "awaiting update"
+    assert (await get_message(mid))[1][0].handoff.remote_id == "fake"
+    await ctx.dispatcher._poll_delivery()
+    event = {"event": "delivered", "message-id": "<hi@example.com>", "email": TO}
+
+    async def notify(name="primary", **changes):
+        return await client.post(f"/webhooks/{name}/callback", json={**event, **changes},
+                                 headers={"X-Webhook-Secret": f"{name}-secret"})
+
+    assert (await client.post("/webhooks/primary/callback", json=event)).status_code == 401
+    assert not (await notify("other")).json()["matched"]
+    assert not (await notify(email="wrong@example.com")).json()["matched"]
+    assert (await notify(event="undelivered")).json()["ignored"]
+    assert (await get_message(mid))[0].provider_status == "awaiting update"
+    assert (await notify()).status_code == 200
+    assert (await get_message(mid))[0].provider_status == "delivered"
+    assert (await client.get("/api/providers/primary")).json()["last_webhook"]
+    assert (await notify(event="hard_bounce", **{"message-id": "fake"})).status_code == 200
+    assert (await notify(event="opened")).status_code == 200
+    msg, attempts = await get_message(mid)
+    assert msg.status == "sent" and msg.provider_status == "hard bounce"
+    assert len(attempts) == sink.count == 1
+    await _send(ctx.ingress.port)
+    await _wait_status(await _only_message_id(), "sent")
+    assert not (await notify()).json()["matched"]
+
+
 async def test_onesignal_consent_and_key_retention(gateway):
     ctx, sink, client, requests, answer = gateway
     form = {"name": "one", "transport": "api", "priority": 1, "enabled": True,

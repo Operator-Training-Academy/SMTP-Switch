@@ -44,6 +44,7 @@ from smtp_switch.metrics import (
     QUEUE_DEPTH,
 )
 from smtp_switch.providers import http
+from smtp_switch.tracking import WEBHOOK_PROVIDERS, tracking_adapter
 from smtp_switch.util import backoff_delay, utcnow
 
 log = get_logger("dispatch.worker")
@@ -402,14 +403,17 @@ class Dispatcher:
                       sender.UNCERTAIN: MessageStatus.UNCERTAIN}.get(result.classification)
             if status:
                 cfg = self.registry.get(attempt.provider or "")
-                tracked = bool(cfg and cfg.tracking == "auto")
+                tracked = bool(cfg and cfg.tracking == "auto" and (
+                    attempt.handoff.transport != "smtp" or (
+                        tracking_adapter(cfg) in WEBHOOK_PROVIDERS and cfg.webhook_secret
+                        and cfg.webhook_id)))
                 values = {
                     "status": status, "provider_used": attempt.provider, "claimed_at": None,
                     "sent_at": utcnow() if result.ok else None,
                     "last_error": None if result.ok else result.detail,
                 }
-                if result.ok and tracked:
-                    values["provider_status"] = "awaiting update"
+                values["provider_status"] = (
+                    "awaiting update" if result.ok and tracked else "unavailable")
                 await db.execute(update(Message).where(Message.id == attempt.message_id).values(
                     **values))
             else:
@@ -462,31 +466,28 @@ class Dispatcher:
     # ------------------------------------------------------------------ housekeeping
     async def _poll_delivery(self) -> None:
         import aiohttp
-        from sqlalchemy import select
 
-        from smtp_switch.db.models import Handoff, Message
-        from smtp_switch.db.session import session_scope
-        from smtp_switch.providers import http
         from smtp_switch.tracking import poll_deadline, poll_url, record_provider
 
         async with session_scope() as db:
-            rows = list((await db.execute(select(Message).where(
+            latest = select(func.max(DeliveryAttempt.id)).where(
+                DeliveryAttempt.message_id == Message.id).correlate(Message).scalar_subquery()
+            pending = (await db.execute(select(
+                Message.id, Message.provider_used, Message.sent_at, Handoff.remote_id,
+                Handoff.transport,
+            ).join(Handoff, Handoff.attempt_id == latest).where(
                 Message.status == "sent", Message.provider_status == "awaiting update",
-            ).limit(5))).scalars())
-            pending = [(row.id, row.provider_used, row.sent_at) for row in rows]
-        for message_id, provider, sent_at in pending:
+                Handoff.transport != "smtp", Handoff.remote_id.is_not(None),
+            ).limit(5))).all()
+        for message_id, provider, sent_at, remote, adapter in pending:
             cfg = self.registry.get(provider or "")
-            if not cfg or cfg.tracking != "auto" or not cfg.api or not sent_at:
+            if (not cfg or cfg.tracking != "auto" or not cfg.api or not sent_at
+                    or cfg.api.adapter != adapter):
                 continue
             if utcnow() > poll_deadline(cfg.api.adapter, sent_at):
                 await record_provider(message_id, provider or "provider", "unknown",
                                       detail="Tracking window ended")
                 continue
-            async with session_scope() as db:
-                remote = await db.scalar(select(Handoff.remote_id).join(
-                    DeliveryAttempt, DeliveryAttempt.id == Handoff.attempt_id).where(
-                    DeliveryAttempt.message_id == message_id).order_by(
-                    DeliveryAttempt.attempt_no.desc()).limit(1))
             url = poll_url(cfg.api.adapter, remote or "", cfg.api.account_id or "", cfg.api.region)
             if not url:
                 continue

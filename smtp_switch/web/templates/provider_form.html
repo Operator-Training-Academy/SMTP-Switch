@@ -78,12 +78,32 @@
     </fieldset>
     <fieldset id="tracking-fields">
       <h3>Delivery tracking</h3>
-      <label><input name="track_delivery" type="checkbox"> Receive provider delivery updates</label>
+      <label id="tracking-toggle"><input name="track_delivery" type="checkbox"> Receive provider delivery updates</label>
       <p id="tracking-note"></p>
-      <label>Webhook URL<input name="webhook_url" readonly></label>
-      <input name="webhook_id" type="hidden">
-      <label>Webhook secret<input name="webhook_secret" autocomplete="off"></label>
-      <button type="button" class="btn" id="copy-webhook">Copy URL and secret</button>
+      <div id="webhook-settings" hidden>
+        <small id="last-received"></small><br>
+        <small id="last-webhook"></small>
+        <label>Webhook URL<input name="webhook_url" readonly></label>
+        <input name="webhook_id" type="hidden">
+        <button type="button" class="btn" id="copy-webhook">Copy URL</button>
+        <p>Authentication: <strong id="hook-method"></strong></p>
+        <label><span id="hook-name-label">Header name</span><input name="hook_name" readonly></label>
+        <button type="button" class="btn" id="copy-header">Copy header name</button>
+        <div id="hook-user" hidden>
+          <label>Basic username<input name="hook_user" value="smtp-switch" readonly></label>
+          <button type="button" class="btn" id="copy-user">Copy username</button>
+        </div>
+        <label><span id="hook-value-label">Header value</span><input type="password" name="webhook_secret" autocomplete="new-password" minlength="8" maxlength="255"></label>
+        <button type="button" class="btn" id="copy-secret">Copy secret</button>
+        <button type="button" class="btn" id="copy-raw">Copy token</button>
+        <button type="button" class="btn" id="rotate-secret">Regenerate secret</button>
+        <small id="hook-hint"></small>
+        <details id="hook-guide">
+          <summary>Setup instructions</summary>
+          <p id="hook-steps"></p>
+          <a id="hook-docs" target="_blank" rel="noopener noreferrer">Provider documentation ↗</a>
+        </details>
+      </div>
     </fieldset>
     <h3>Routing &amp; limits</h3>
     <small>Lower priorities send first. Blank limits are unlimited. Quota resets at 00:00 UTC.</small>

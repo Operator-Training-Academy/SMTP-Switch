@@ -83,7 +83,7 @@ dialog .editor { padding: 20px 24px 0; }
 .editor h2 { font-size: 19px; margin: 0; }
 .editor h3 { margin: 16px 0 4px; font-size: 15px; border-top: 1px solid var(--line); padding-top: 14px; }
 .editor label:not([hidden]) { display: block; margin: 6px 0; font-size: 13px; }
-.editor label input:not([type=checkbox]), .editor select { display: block; width: 100%; max-width: none; margin-top: 4px; }
+.editor label input:not([type=checkbox]), .editor select:not([hidden]) { display: block; width: 100%; max-width: none; margin-top: 4px; }
 .editor summary { color: var(--accent); cursor: pointer; margin: 10px 0; }
 .fields { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(210px,100%),1fr)); gap: 2px 16px; }
 .editor footer { background: var(--panel); border-top: 1px solid var(--line); position: sticky; bottom: 0; padding: 10px 0 16px; }

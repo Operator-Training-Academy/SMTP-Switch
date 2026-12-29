@@ -7,10 +7,10 @@ from uuid import uuid4
 import aiosmtplib
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from smtp_switch.config import ProviderConfig
-from smtp_switch.db.models import DashboardUser, Preference
+from smtp_switch.db.models import DashboardUser, DeliveryEvent, Preference
 from smtp_switch.db.session import session_scope
 from smtp_switch.dispatch.sender import public_socket
 from smtp_switch.preferences import Preferences
@@ -18,6 +18,7 @@ from smtp_switch.providers import http
 from smtp_switch.providers.catalog import catalog, hostname, preset
 from smtp_switch.providers.discovery import discover, discover_api
 from smtp_switch.security import hash_password
+from smtp_switch.tracking import POLL_URLS, WEBHOOK_AUTH, tracking_adapter
 from smtp_switch.web.api import LoginBody, login
 from smtp_switch.web.security import require_user
 
@@ -148,18 +149,22 @@ def lock_discovered(cfg: ProviderConfig, old: ProviderConfig | None) -> Provider
 
 
 def ensure_tracking(cfg: ProviderConfig, old: ProviderConfig | None) -> ProviderConfig:
-    if cfg.tracking == "off":
+    adapter = tracking_adapter(cfg)
+    cfg.tracking_adapter = adapter
+    if not adapter or adapter not in WEBHOOK_AUTH:
+        if cfg.tracking == "auto" and not (cfg.api and adapter in POLL_URLS):
+            raise HTTPException(422, "Tracking unavailable for this provider and transport")
+        cfg.webhook_id = cfg.webhook_secret = None
         return cfg
-    secret = cfg.webhook_secret
-    if secret in {None, "stored"} and old and old.webhook_secret:
-        secret = old.webhook_secret
-    if not secret or secret == "stored":
-        secret = secrets.token_urlsafe(32)
-    endpoint = cfg.webhook_id or (old.webhook_id if old else None) or secrets.token_urlsafe(12)
-    return cfg.model_copy(update={
-        "tracking": "auto", "webhook_secret": secret, "webhook_id": endpoint,
-        "tracking_adapter": cfg.tracking_adapter or (cfg.api.adapter if cfg.api else None),
-    })
+    if old and tracking_adapter(old) == adapter:
+        cfg.webhook_secret = cfg.webhook_secret or old.webhook_secret
+        cfg.webhook_id = old.webhook_id or cfg.webhook_id
+    if cfg.tracking == "auto":
+        if WEBHOOK_AUTH[adapter][0] == "signature" and not cfg.webhook_secret:
+            raise HTTPException(422, "Paste the provider-issued webhook signing secret")
+        cfg.webhook_secret = cfg.webhook_secret or secrets.token_urlsafe(32)
+        cfg.webhook_id = cfg.webhook_id or secrets.token_urlsafe(16)
+    return cfg
 
 
 def build_config(ctx, body: ProviderForm, existing: str | None = None) -> ProviderConfig:
@@ -251,6 +256,13 @@ async def detail(request: Request, name: str, user: str = Depends(require_user))
         "api": {"key", "secret", "webhook_secret"},
     })
     data["tracking_ready"] = bool(cfg.webhook_secret)
+    data["tracking_adapter"] = tracking_adapter(cfg)
+    if cfg.webhook_id:
+        async with session_scope() as db:
+            receipt = await db.get(Preference, f"webhook:{name}:{cfg.webhook_id}")
+            data["last_webhook_received"] = receipt.value["received"] if receipt else None
+            data["last_webhook"] = await db.scalar(select(func.max(DeliveryEvent.created_at)).where(
+                DeliveryEvent.source == name, DeliveryEvent.external_id.is_not(None)))
     data["enabled"] = reg.is_enabled(name)
     # Some services use API keys as SMTP usernames. Do not send either field back.
     data["authenticated"] = bool(cfg.smtp and cfg.smtp.username)

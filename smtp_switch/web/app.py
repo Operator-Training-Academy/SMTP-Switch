@@ -63,7 +63,7 @@ def create_app(ctx: RuntimeContext) -> FastAPI:
             ):
                 return JSONResponse({"detail": "Cross-origin request rejected"}, 403)
         response = await call_next(request)
-        if response.status_code == 401 and not request.url.path.startswith("/api/"):
+        if response.status_code == 401 and not request.url.path.startswith(("/api/", "/webhooks/")):
             return RedirectResponse("/login", status_code=302)
         response.headers["X-Frame-Options"] = "DENY"
         response.headers["Cache-Control"] = "no-store"
