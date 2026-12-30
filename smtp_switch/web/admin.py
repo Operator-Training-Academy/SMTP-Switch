@@ -160,9 +160,9 @@ def ensure_tracking(cfg: ProviderConfig, old: ProviderConfig | None) -> Provider
         cfg.webhook_secret = cfg.webhook_secret or old.webhook_secret
         cfg.webhook_id = old.webhook_id or cfg.webhook_id
     if cfg.tracking == "auto":
-        if WEBHOOK_AUTH[adapter][0] == "signature" and not cfg.webhook_secret:
-            raise HTTPException(422, "Paste the provider-issued webhook signing secret")
-        cfg.webhook_secret = cfg.webhook_secret or secrets.token_urlsafe(32)
+        # Signature providers issue the secret only after the webhook URL exists.
+        if WEBHOOK_AUTH[adapter][0] != "signature":
+            cfg.webhook_secret = cfg.webhook_secret or secrets.token_urlsafe(32)
         cfg.webhook_id = cfg.webhook_id or secrets.token_urlsafe(16)
     return cfg
 

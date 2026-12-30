@@ -33,9 +33,16 @@ WEBHOOK_AUTH = {
     "ahasend": ("signature", "webhook-signature"),
     "resend": ("signature", "svix-signature"),
     "mailgun": ("signature", "signature.signature"),
+    "maileroo": ("signature", "x-maileroo-signature"),
 }
 WEBHOOK_PROVIDERS = WEBHOOK_AUTH.keys()
 POLL_ONLY = {"elasticemail"}
+# SMTP-only providers that still have a signed webhook adapter.
+TRACKING_HOSTS = {"smtp.maileroo.com": "maileroo"}
+TEST_EVENTS = {
+    "onesignal": {"message.push.sent"},
+    "mailersend": {"webhook.test"},
+}
 
 
 def tracking_adapter(cfg: ProviderConfig) -> str | None:
@@ -45,6 +52,8 @@ def tracking_adapter(cfg: ProviderConfig) -> str | None:
         return cfg.tracking_adapter
     # Older SMTP-only records have no preset ID. Never infer one from a display name.
     host = cfg.smtp.host.lower().rstrip(".")
+    if host in TRACKING_HOSTS:
+        return TRACKING_HOSTS[host]
     for preset in CATALOG:
         adapter = preset.get("adapter")
         if preset.get("host") == host and isinstance(adapter, str):
@@ -60,7 +69,9 @@ def tracking_mode(cfg: ProviderConfig) -> str:
         return "Unavailable"
     if cfg.tracking == "off":
         return "Not configured"
-    if webhook and cfg.webhook_secret and cfg.webhook_id:
+    if webhook and cfg.webhook_id:
+        if not cfg.webhook_secret:
+            return "Webhook pending secret"
         return "Webhook + API fallback" if polling else "Webhook only"
     return "Polling only" if polling else "Unavailable"
 
@@ -223,8 +234,35 @@ def verify_signature(adapter: str, secret: str, body: bytes, headers: dict[str, 
     return hmac.compare_digest(hmac.digest(key, body, "sha256").hex().encode(), presented.encode())
 
 
+def _event_name(payload: dict) -> str:
+    raw = payload.get("event")
+    if isinstance(raw, dict):
+        raw = raw.get("kind") or raw.get("type") or raw.get("name")
+    event = str(raw or payload.get("type") or payload.get("event_type")
+                or payload.get("event_kind") or payload.get("RecordType") or "").lower()
+    nested = payload.get("data")
+    if not event and isinstance(nested, dict):
+        event = str(nested.get("type") or nested.get("event") or nested.get("kind") or "").lower()
+    return event
+
+
+def webhook_test(adapter: str, payload: dict) -> bool:
+    """True for provider setup/test callbacks that should be acknowledged, not recorded."""
+    return _event_name(payload) in TEST_EVENTS.get(adapter, ())
+
+
+def _address(value: object) -> str | None:
+    if isinstance(value, str) and value:
+        return value
+    if isinstance(value, list) and value and isinstance(value[0], str) and value[0]:
+        return value[0]
+    return None
+
+
 def provider_event(adapter: str, payload: dict) -> tuple[str, str, str | None, str | None] | None:
     """Return status, external id, recipient, and detail. None if the body is not an event."""
+    if webhook_test(adapter, payload):
+        return None
     if adapter == "brevo":
         status = {
             "delivered": "delivered", "deferred": "deferred", "softbounce": "soft bounce",
@@ -247,24 +285,42 @@ def provider_event(adapter: str, payload: dict) -> tuple[str, str, str | None, s
         payload = {**data, "message-id": fields.get("message-id")}
         if payload.get("event") == "failed" and payload.get("severity") == "temporary":
             payload["event"] = "deferred"
-    event = str(payload.get("event") or payload.get("type") or payload.get("event_type")
-                or payload.get("RecordType") or "").lower()
+    event = _event_name(payload)
     raw = payload.get("data")
     nested = raw if isinstance(raw, dict) else {}
-    event = event or str(nested.get("type") or "").lower()
+    event_data = payload.get("event_data")
+    maileroo = event_data if isinstance(event_data, dict) else {}
     status = _event_status(event)
     if event == "bounce" and (adapter == "mailtrap" or payload.get("hard_bounce") is True):
         status = "hard bounce"
+    if adapter == "resend" and event == "email.bounced":
+        bounce = nested.get("bounce")
+        kind = str(bounce.get("type") or "").lower() if isinstance(bounce, dict) else ""
+        status = "soft bounce" if kind == "temporary" else "hard bounce"
+    if adapter == "maileroo" and event == "failed":
+        status = "hard bounce"
+    if adapter == "maileroo" and event == "rejected":
+        status = "rejected"
     if status is None:
         return None
     remote = str(payload.get("message_id") or payload.get("MessageID") or payload.get("email_id")
-                 or payload.get("message-id")
+                 or payload.get("message-id") or payload.get("message_reference_id")
                  or nested.get("id") or nested.get("message_id") or nested.get("email_id") or "")
-    recipient = str(payload.get("email") or payload.get("recipient") or payload.get("rcpt")
-                    or payload.get("Recipient")
-                    or nested.get("recipient") or "") or None
+    recipient = (_address(payload.get("email")) or _address(payload.get("recipient"))
+                 or _address(payload.get("rcpt")) or _address(payload.get("Recipient"))
+                 or _address(nested.get("recipient")) or _address(nested.get("to"))
+                 or _address(maileroo.get("to")))
     detail = str(payload.get("error") or payload.get("response") or payload.get("Details")
-                 or nested.get("reason") or "")[:240] or None
+                 or nested.get("reason") or maileroo.get("reason")
+                 or maileroo.get("reject_reason") or "")[:240] or None
+    if adapter == "resend" and not detail:
+        bounce = nested.get("bounce")
+        if isinstance(bounce, dict):
+            detail = str(bounce.get("message") or "")[:240] or None
+    if adapter == "ahasend" and not detail:
+        attempt = nested.get("delivery_attempt")
+        if isinstance(attempt, dict):
+            detail = str(attempt.get("response") or attempt.get("description") or "")[:240] or None
     return status, remote, recipient, detail
 
 
@@ -274,7 +330,7 @@ def _event_status(event: str) -> str | None:
         return "rejected"
     if "temporary fail" in text:
         return "deferred"
-    if any(word in text for word in ("complaint", "spam")):
+    if any(word in text for word in ("complaint", "complain", "spam")):
         return "complaint"
     if "suppress" in text or "block" in text:
         return "blocked"
@@ -282,6 +338,8 @@ def _event_status(event: str) -> str | None:
         return "hard bounce"
     if "soft bounce" in text or "softbounce" in text or text == "bounce":
         return "soft bounce"
+    if "bounced" in text:
+        return "soft bounce" if "soft" in text else "hard bounce"
     if any(word in text for word in ("defer", "delayed", "transient")):
         return "deferred"
     if any(word in text for word in ("reject", "failed", "undeliver")):
@@ -290,7 +348,7 @@ def _event_status(event: str) -> str | None:
         return "clicked"
     if "open" in text or "view" in text:
         return "viewed"
-    if "deliver" in text or text in {"sent", "processed", "received"}:
+    if "deliver" in text or text in {"sent", "processed", "received", "accepted"}:
         return "delivered" if "deliver" in text else "awaiting update"
     return None
 

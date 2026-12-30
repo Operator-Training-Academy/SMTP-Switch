@@ -289,6 +289,11 @@ def test_regional_probes_do_not_use_the_global_host():
     assert http._probe_target(ProviderAPI(adapter="postmark", key="key")) == (
         "GET", "https://api.postmarkapp.com/server",
     )
+    send_urls = set(http.ENDPOINTS.values())
+    for adapter, (_method, url) in http.PROBES.items():
+        assert url not in send_urls
+        assert adapter in http.API_SPECS
+    assert set(http.API_SPECS) - set(http.PROBES) == {"sendpulse"}
     assert http._probe_target(ProviderAPI(
         adapter="discovered", key="key", discovered={
             "endpoint": "https://api.example.com/send", "auth": "bearer",

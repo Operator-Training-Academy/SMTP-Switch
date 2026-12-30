@@ -25,8 +25,9 @@ shows only the credentials that adapter needs. SMTP2GO can use the global, US, E
 or AU API host. Mailgun and Mailtrap can use their EU hosts. Mailtrap Test API reads
 `/api/accounts` on `mailtrap.io` or `eu.mailtrap.io`; it does not call the send endpoint.
 Mailtrap `bulk` uses the bulk API host; Postmark defaults to the `outbound` stream.
-Maileroo and TurboSMTP remain
-SMTP-only because their transactional REST submission contracts are not included here.
+Maileroo remains SMTP-only for sending. Delivery tracking uses Maileroo's signed
+webhooks. TurboSMTP remains SMTP-only because its transactional REST submission
+contract is not included here.
 
 ## Delivery tracking
 
@@ -46,9 +47,21 @@ updating the other end of the connection.
 | SendPulse, Brevo, OneSignal | Custom header `X-Webhook-Secret` with the generated value, no prefix |
 | SMTP2GO | `Authorization` with **Copy header value** (includes `Bearer `), or **Copy token** for a token-only field |
 | Mailjet, Postmark | HTTP Basic: username `smtp-switch` and **Copy password**. For a full `Authorization` field use **Copy header value** instead. |
-| Mailtrap, MailerSend | Paste the provider's signing secret into SMTP-Switch. The provider sends `Mailtrap-Signature` or `Signature` automatically. |
+| Mailtrap, MailerSend, Maileroo | Paste the provider's signing secret into SMTP-Switch. The provider sends `Mailtrap-Signature`, `Signature` or `x-maileroo-signature` automatically. |
 | Resend, AhaSend | Paste the complete signing secret including its prefix. Forward the provider's ID, timestamp and signature headers unchanged. |
 | Mailgun | Paste the Webhook Signing Key. Mailgun signs the timestamp and token in the JSON `signature` object. |
+
+Signed providers can save tracking before the signing secret exists. SMTP-Switch
+then generates the webhook URL and leaves the secret unset. The dashboard shows
+**Webhook pending secret**. While the secret is missing, the matching callback
+URL answers `200 {"ok": true, "pending_secret": true}` and records nothing.
+After the provider-issued secret is pasted, signature checks apply as usual.
+
+For **MailerSend**, save tracking first so the webhook URL exists. Create the
+webhook in MailerSend with that URL; MailerSend only stores a webhook after the
+URL returns 2xx, and it issues the signing secret only after the webhook exists.
+Paste that secret into SMTP-Switch. Later callbacks are verified with the
+`Signature` header.
 
 For **SendPulse**, open **Account settings → Webhooks → Add webhook**. Paste the
 public HTTPS URL. Under [Additional headers → Add header](https://sendpulse.com/knowledge-base/app-directory/outgoing-webhooks#add-headers),

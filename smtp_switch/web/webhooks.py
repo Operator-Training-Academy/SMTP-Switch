@@ -10,12 +10,14 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from smtp_switch.db.models import Preference
 from smtp_switch.db.session import session_scope
 from smtp_switch.tracking import (
+    WEBHOOK_AUTH,
     WEBHOOK_PROVIDERS,
     message_for_remote,
     provider_event,
     record_provider,
     tracking_adapter,
     verify_signature,
+    webhook_test,
 )
 from smtp_switch.util import utcnow
 
@@ -26,9 +28,14 @@ router = APIRouter()
 async def receive(request: Request, name: str, endpoint_id: str):
     cfg = request.app.state.ctx.registry.get(name)
     adapter = tracking_adapter(cfg) if cfg else None
-    if (not cfg or cfg.tracking == "off" or cfg.webhook_id != endpoint_id or not cfg.webhook_secret
+    if (not cfg or cfg.tracking == "off" or cfg.webhook_id != endpoint_id
             or not adapter or adapter not in WEBHOOK_PROVIDERS):
         raise HTTPException(404, "Unknown webhook")
+    if not cfg.webhook_secret:
+        # Creation pings from signature providers arrive before the secret exists.
+        if WEBHOOK_AUTH.get(adapter, ("",))[0] != "signature":
+            raise HTTPException(404, "Unknown webhook")
+        return {"ok": True, "pending_secret": True}
     body = b""
     async for chunk in request.stream():
         if len(body) + len(chunk) > 65536:
@@ -59,6 +66,9 @@ async def receive(request: Request, name: str, endpoint_id: str):
 
     recognized = matched = False
     for event in events:
+        if webhook_test(adapter, event):
+            recognized = True
+            continue
         parsed = provider_event(adapter, event)
         if parsed is None:
             continue
@@ -72,6 +82,8 @@ async def receive(request: Request, name: str, endpoint_id: str):
             identity = event["signature"]["token"]
         elif adapter in {"ahasend", "resend"}:
             identity = headers["svix-id" if adapter == "resend" else "webhook-id"]
+        elif adapter == "maileroo":
+            identity = str(event.get("event_id") or json.dumps(event, sort_keys=True))
         else:
             identity = json.dumps(event, sort_keys=True)
         external = hashlib.sha256(identity.encode()).hexdigest()
