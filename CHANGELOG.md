@@ -5,13 +5,10 @@ All notable changes to this project are documented here. The format is based on
 follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reaches a
 tagged release.
 
-## 0.5.1 — unreleased
+## 0.5.2 — 2026-12-30
 
 ### Added
 
-- Provider-specific webhook instructions, copyable header names and values,
-  and separate timestamps for received and matched callbacks. Signed callbacks
-  use provider-issued keys; Mailjet and Postmark support HTTP Basic authentication.
 - Maileroo SMTP delivery tracking with HMAC-SHA256 webhook verification.
 
 ### Fixed
@@ -21,6 +18,19 @@ tagged release.
   until the secret is pasted. This unblocks MailerSend webhook setup.
 - Resend `email.bounced` and `email.complained`, AhaSend `message.bounced`, and
   OneSignal `message.push.sent` test callbacks are recognized.
+- Tests lock the existing non-sending API probes for AhaSend, Brevo, Mailgun,
+  MailerSend, and Postmark.
+
+## 0.5.1 — unreleased
+
+### Added
+
+- Provider-specific webhook instructions, copyable header names and values,
+  and separate timestamps for received and matched callbacks. Signed callbacks
+  use provider-issued keys; Mailjet and Postmark support HTTP Basic authentication.
+
+### Fixed
+
 - SMTP-only providers retain their tracking settings across edits. Older records
   can recover the preset from an exact SMTP hostname match, including Brevo.
 - Provider cards show the tracking mode. The editor separates URL copying from

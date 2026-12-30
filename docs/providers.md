@@ -63,6 +63,16 @@ URL returns 2xx, and it issues the signing secret only after the webhook exists.
 Paste that secret into SMTP-Switch. Later callbacks are verified with the
 `Signature` header.
 
+For **Maileroo** (`smtp.maileroo.com`), check **Receive provider delivery updates**.
+Save tracking, copy the webhook URL, then in Maileroo open **Events** and add that
+URL. Paste the shared secret. Maileroo signs each JSON body with HMAC-SHA256 in
+`x-maileroo-signature`. SMTP-Switch maps `failed` to a hard bounce and
+`complained` to a complaint.
+
+SMTP-Switch maps Resend `email.bounced` and `email.complained`, and AhaSend
+`message.bounced`, to bounce or complaint status. OneSignal `message.push.sent`
+test callbacks are acknowledged without recording a delivery status.
+
 For **SendPulse**, open **Account settings → Webhooks → Add webhook**. Paste the
 public HTTPS URL. Under [Additional headers → Add header](https://sendpulse.com/knowledge-base/app-directory/outgoing-webhooks#add-headers),
 put `X-Webhook-Secret` in **Name** and the copied secret in **Value**. Leave

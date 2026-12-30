@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/Operator-Training-Academy/SMTP-Switch/actions/workflows/ci.yml/badge.svg)](https://github.com/Operator-Training-Academy/SMTP-Switch/actions/workflows/ci.yml)
 [![Publish to GHCR](https://github.com/Operator-Training-Academy/SMTP-Switch/actions/workflows/ghcr.yml/badge.svg)](https://github.com/Operator-Training-Academy/SMTP-Switch/actions/workflows/ghcr.yml)
-[![Version: 0.5.1 in development](https://img.shields.io/badge/version-0.5.1--dev-blue)](https://github.com/Operator-Training-Academy/SMTP-Switch/releases)
+[![Version: 0.5.2 in development](https://img.shields.io/badge/version-0.5.2--dev-blue)](https://github.com/Operator-Training-Academy/SMTP-Switch/releases)
 [![Container: GHCR](https://img.shields.io/badge/container-GHCR-2496ED?logo=docker&logoColor=white)](https://github.com/Operator-Training-Academy/SMTP-Switch/pkgs/container/smtp-switch)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](pyproject.toml)
@@ -609,7 +609,7 @@ published ports and mounted certificates. Select the location in each applicatio
 #### Updating an installation
 
 Keep the same project directory, `.env`, master key and named volume. Back up the
-volume before upgrading. Set `SMTP_SWITCH_VERSION` to a published tag (e.g. `0.5.1`
+volume before upgrading. Set `SMTP_SWITCH_VERSION` to a published tag (e.g. `0.5.2`
 once released, without a `v`) or leave it at `latest` for the newest release tag.
 
 ```bash
@@ -740,7 +740,7 @@ SMTP", concentrating the reliability logic in one place.
 
 **Alpha. Young, tested at the component level, not yet proven at scale.**
 
-- Version `0.5.1` in development.
+- Version `0.5.2` in development.
 - Tests include unit tests for the router, rate limiter, and circuit breaker, plus
   end-to-end tests that run the real ingress server and dispatcher against in-process
   fake SMTP providers and exercise failover, rate-cap spillover, queue-hold when all
@@ -761,6 +761,8 @@ SMTP", concentrating the reliability logic in one place.
   idempotency keys. A manual retry starts a new submission.
 - **Provider acceptance is not final delivery.** Configure optional [delivery tracking](docs/providers.md#delivery-tracking)
   under **Providers → Edit**. Supported SMTP-only presets can receive webhooks without an API key.
+  Signed providers can save tracking before the signing secret exists. Maileroo tracking uses
+  its signed webhook.
 - **Provider limits are operator-supplied.** SMTP-Switch does not read live quota
   information from provider APIs.
 - **File changes require a restart.** Providers managed in the dashboard update live.
