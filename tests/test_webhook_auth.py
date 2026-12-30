@@ -29,6 +29,7 @@ def test_shared_auth(adapter, header, value):
 
 @pytest.mark.parametrize("adapter,header,prefix", [
     ("mailtrap", "Mailtrap-Signature", ""), ("mailersend", "Signature", ""),
+    ("maileroo", "x-maileroo-signature", ""),
     ("sendpulse", "X-Signature", "sha256="),
 ])
 def test_signed_body(adapter, header, prefix):

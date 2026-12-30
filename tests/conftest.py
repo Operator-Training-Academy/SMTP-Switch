@@ -8,7 +8,9 @@ import uuid
 from pathlib import Path
 
 import asyncpg
+import httpx
 import pytest_asyncio
+from cryptography.fernet import Fernet
 from sqlalchemy.engine import make_url
 
 from smtp_switch.config import (
@@ -20,6 +22,8 @@ from smtp_switch.config import (
     Settings,
 )
 from smtp_switch.db import session as db_session
+from smtp_switch.main import Application
+from smtp_switch.web.app import create_app
 
 
 def make_settings(tmp: Path, providers: list[ProviderConfig] | None = None) -> Settings:
@@ -84,3 +88,28 @@ async def db(settings):
     await db_session.prepare(settings)
     yield db_session
     await db_session.dispose_engine()
+
+
+@pytest_asyncio.fixture
+async def dashboard(tmp_path_dir, monkeypatch):
+    monkeypatch.setenv("SMTP_SWITCH_MASTER_KEY", Fernet.generate_key().decode())
+    settings = make_settings(tmp_path_dir)
+    settings.ingress.require_auth = True
+    settings.web.allow_private_relays = True
+    node = Application(settings, with_web=False)
+    ctx = await node.start()
+    web = create_app(ctx)
+    try:
+        async with web.router.lifespan_context(web), httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=web), base_url="http://test"
+        ) as client:
+            assert (await client.get("/api/catalog")).status_code == 401
+            data = {"username": "test", "password": "testing only", "token": "invalid"}
+            assert (await client.post("/api/setup", json=data)).status_code == 403
+            data["token"] = web.state.setup_token
+            assert (await client.post("/api/setup", json=data)).status_code == 200
+            assert (await client.post("/api/setup", json=data)).status_code == 403
+            assert (await client.get("/settings")).status_code == 200
+            yield node, client
+    finally:
+        await node.stop()

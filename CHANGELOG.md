@@ -12,9 +12,15 @@ tagged release.
 - Provider-specific webhook instructions, copyable header names and values,
   and separate timestamps for received and matched callbacks. Signed callbacks
   use provider-issued keys; Mailjet and Postmark support HTTP Basic authentication.
+- Maileroo SMTP delivery tracking with HMAC-SHA256 webhook verification.
 
 ### Fixed
 
+- Signed providers can save tracking before the webhook signing secret exists.
+  The callback URL answers the provider's creation check and records nothing
+  until the secret is pasted. This unblocks MailerSend webhook setup.
+- Resend `email.bounced` and `email.complained`, AhaSend `message.bounced`, and
+  OneSignal `message.push.sent` test callbacks are recognized.
 - SMTP-only providers retain their tracking settings across edits. Older records
   can recover the preset from an exact SMTP hostname match, including Brevo.
 - Provider cards show the tracking mode. The editor separates URL copying from

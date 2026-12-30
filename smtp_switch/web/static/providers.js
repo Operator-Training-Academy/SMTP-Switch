@@ -124,6 +124,8 @@ const webhookGuides = {
     'Resend → Webhooks → Add Webhook. Select email events. Paste the full Svix signing secret including whsec_. Forward svix-id and svix-timestamp with the signature.'],
   mailgun: ['https://documentation.mailgun.com/docs/mailgun/user-manual/webhooks/securing-webhooks',
     'Choose the correct US or EU region. Copy the Webhook Signing Key from Settings → API Security. Mailgun sends the signature in the JSON body.'],
+  maileroo: ['https://maileroo.com/docs/api-reference/emails/webhooks',
+    'Maileroo → Events. Add the public HTTPS URL, then paste the shared secret here. Maileroo signs each JSON body with HMAC-SHA256 in x-maileroo-signature.'],
 };
 let storedWebhookSecret = false;
 function randomKey() {
@@ -145,7 +147,8 @@ function renderTracking() {
   const mode = spec.webhook ? (polling ? 'Webhook + API fallback' : 'Webhook only') : 'Polling only';
   note.textContent = supported ? mode + (adapter === 'elasticemail' ? ' · Requires ViewReports permission.' : '')
     : 'Provider tracking is unavailable for this connection. SMTP-Switch still records submissions.';
-  fields.webhook_secret.required = active && !storedWebhookSecret;
+  const signedPending = active && spec.webhook && spec.webhook[0] === 'signature';
+  fields.webhook_secret.required = active && !storedWebhookSecret && !signedPending;
   fields.webhook_secret.disabled = !active;
   if (!active) return;
   const [method, header] = spec.webhook;
@@ -154,7 +157,8 @@ function renderTracking() {
   const bearer = method === 'bearer';
   if (!fields.webhook_id.value) fields.webhook_id.value = randomKey();
   if (!signed && !storedWebhookSecret && !fields.webhook_secret.value) fields.webhook_secret.value = randomKey();
-  fields.webhook_secret.placeholder = storedWebhookSecret ? 'Stored securely · leave blank to keep' : '';
+  fields.webhook_secret.placeholder = storedWebhookSecret ? 'Stored securely · leave blank to keep'
+    : signed ? 'Save first, create the provider webhook, then paste the signing secret' : '';
   fields.hook_name.value = header;
   editor.querySelector('#hook-method').textContent = {
     custom: 'Custom HTTP header', bearer: 'Bearer token', basic: 'HTTP Basic', signature: 'Provider signature',
@@ -164,7 +168,9 @@ function renderTracking() {
   editor.querySelector('#hook-value-label').textContent = signed ? 'Signing secret from provider'
     : basic ? 'Basic password' : bearer ? 'Token (without Bearer)' : 'Header value (webhook secret)';
   editor.querySelector('#hook-hint').textContent = signed
-    ? 'Paste the provider-issued secret here. The provider generates a new signature for each request.'
+    ? (storedWebhookSecret
+      ? 'Paste the provider-issued secret here. The provider generates a new signature for each request.'
+      : 'Save tracking to create the webhook URL. Until the signing secret is pasted, the endpoint answers success and records nothing.')
     : (basic ? 'Use username smtp-switch. Copy header value includes Basic and the encoded credentials.'
       : bearer ? 'Copy header value includes the Bearer prefix.' : 'Paste the value exactly as shown, without Bearer.')
       + ' Copy new credentials before saving. Stored values cannot be displayed again.';
@@ -189,20 +195,21 @@ function renderTransport() {
   let method = fields.transport.value;
   const adapter = adapterValue();
   const one = adapter === 'onesignal';
+  const spec = apiSpecs[adapter] || {};
+  const webhookOnly = !!spec.webhook_only;
   for (const option of fields.transport.options) {
-    option.disabled = option.value.includes('api') && !adapter;
+    option.disabled = option.value.includes('api') && (!adapter || webhookOnly);
   }
-  if (method.includes('api') && !adapter) method = fields.transport.value = 'smtp';
+  if ((method.includes('api') && !adapter) || webhookOnly) method = fields.transport.value = 'smtp';
   for (const [id, enabled] of [['api-fields',method.includes('api')],['smtp-fields',method.includes('smtp')],['onesignal-fields',one]]) {
     const section = editor.querySelector('#' + id);
     section.disabled = section.hidden = !enabled;
   }
-  const spec = apiSpecs[adapter] || {};
   const discovered = adapter === 'discovered';
   const approved = discoveredApi?.state === 'approved';
   renderRegions(spec);
-  editor.querySelector('#api-provider').hidden = !adapter;
-  editor.querySelector('#api-provider').textContent = adapter ? `Provider API: ${adapter.toUpperCase()}` : '';
+  editor.querySelector('#api-provider').hidden = !adapter || webhookOnly;
+  editor.querySelector('#api-provider').textContent = adapter && !webhookOnly ? `Provider API: ${adapter.toUpperCase()}` : '';
   editor.querySelector('#api-url').textContent = adapter === 'demo'
     ? 'Simulator only. Enter a scenario as the key: accept, deny, throttle, quota, reject, partial, error or timeout.'
     : endpointPreview(spec) + (spec.token_endpoint ? ` · Token URL: ${spec.token_endpoint}` : '');
@@ -212,7 +219,7 @@ function renderTransport() {
     ? `Discovered contract is ${discoveredApi?.state || 'draft'}. Save it disabled, send one real test email, approve the contract, then enable it.`
     : '';
   editor.querySelector('#probe').hidden = !method.includes('smtp');
-  editor.querySelector('#probe-api').hidden = !method.includes('api') || discovered;
+  editor.querySelector('#probe-api').hidden = !method.includes('api') || discovered || webhookOnly;
   fields.enabled.disabled = discovered && !approved;
   if (discovered && !approved) fields.enabled.checked = false;
   const stream = editor.querySelector('#api-stream-row input');
@@ -295,7 +302,7 @@ function fill(p) {
   fields.host.value = p.host || '';
   fields.port.value = p.port || 587;
   fields.mode.value = p.mode || 'starttls';
-  fields.transport.value = p.api_only ? 'api' : p.adapter ? 'api_smtp' : 'smtp';
+  fields.transport.value = p.api_only ? 'api' : (p.adapter && apiSpecs[p.adapter]?.endpoint) ? 'api_smtp' : 'smtp';
   fields.adapter.value = p.adapter || '';
   fields.api_region.value = p.api_region || 'global';
   adapterChanged();

@@ -29,7 +29,7 @@ CATALOG = [
            adapter="mailtrap", api_region="eu"),
     preset("Resend", "resend.com", "smtp.resend.com", "resend", "Use your API key as password",
            adapter="resend"),
-    preset("Maileroo", "maileroo.com", "smtp.maileroo.com"),
+    preset("Maileroo", "maileroo.com", "smtp.maileroo.com", adapter="maileroo"),
     preset("Mailgun", "mailgun.com", "smtp.mailgun.org", adapter="mailgun", api_region="us"),
     preset("Mailgun EU", "eu.mailgun.org", "smtp.eu.mailgun.org", adapter="mailgun",
            api_region="eu"),

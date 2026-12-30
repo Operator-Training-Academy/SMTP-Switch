@@ -5,43 +5,14 @@ import smtplib
 
 import httpx
 import pytest
-from cryptography.fernet import Fernet
 from sqlalchemy import select
 
 from smtp_switch.config import ProviderConfig
 from smtp_switch.db.models import ManagedProvider, Message
 from smtp_switch.db.session import session_scope
-from smtp_switch.main import Application
-from smtp_switch.web.app import create_app
-from tests.conftest import make_settings
 from tests.fakeprovider import FakeProvider
 from tests.send_demo import send_pair
 from tests.test_integration_delivery import _wait_status
-
-
-@pytest.fixture
-async def dashboard(tmp_path_dir, monkeypatch):
-    monkeypatch.setenv("SMTP_SWITCH_MASTER_KEY", Fernet.generate_key().decode())
-    settings = make_settings(tmp_path_dir)
-    settings.ingress.require_auth = True
-    settings.web.allow_private_relays = True
-    node = Application(settings, with_web=False)
-    ctx = await node.start()
-    web = create_app(ctx)
-    try:
-        async with web.router.lifespan_context(web), httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=web), base_url="http://test"
-        ) as client:
-            assert (await client.get("/api/catalog")).status_code == 401
-            data = {"username": "test", "password": "testing only", "token": "invalid"}
-            assert (await client.post("/api/setup", json=data)).status_code == 403
-            data["token"] = web.state.setup_token
-            assert (await client.post("/api/setup", json=data)).status_code == 200
-            assert (await client.post("/api/setup", json=data)).status_code == 403
-            assert (await client.get("/settings")).status_code == 200
-            yield node, client
-    finally:
-        await node.stop()
 
 
 async def test_manage_encrypted_provider(dashboard):
@@ -115,16 +86,23 @@ async def test_sendpulse_test_request_is_received_but_not_matched(dashboard):
 async def test_native_webhook_requires_and_retains_provider_key(dashboard):
     node, client = dashboard
     form = {"name": "native", "smtp": {"host": "live.smtp.eu.mailtrap.io"}, "tracking": "auto"}
-    assert (await client.post("/api/providers", json=form)).status_code == 422
-    form["webhook_secret"] = "provider-issued-secret"
     assert (await client.post("/api/providers", json=form)).status_code == 201
     path = "/api/providers/native"
     detail = (await client.get(path)).json()
+    assert detail["webhook_id"] and not detail["tracking_ready"]
     assert "webhook_secret" not in detail
-    assert (await client.put(path, json=detail)).status_code == 200
+    pending = await client.post(
+        f"/webhooks/native/{detail['webhook_id']}", json={"event": "bounce"})
+    assert pending.status_code == 200 and pending.json() == {"ok": True, "pending_secret": True}
+    assert (await client.get(path)).json()["last_webhook_received"] is None
+    form.update(detail, webhook_secret="provider-issued-secret", keep_credentials=True)
+    assert (await client.put(path, json=form)).status_code == 200
     saved = node.ctx.registry.get("native")
-    assert saved.webhook_secret == form["webhook_secret"]
+    assert saved.webhook_secret == "provider-issued-secret"
     assert saved.webhook_id == detail["webhook_id"]
+    assert (await client.get(path)).json()["tracking_ready"]
+    assert (await client.put(path, json=(await client.get(path)).json())).status_code == 200
+    assert node.ctx.registry.get("native").webhook_secret == saved.webhook_secret
 
 
 async def test_disable_revokes_administrator_access(dashboard):
