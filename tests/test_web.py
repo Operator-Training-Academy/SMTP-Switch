@@ -132,6 +132,25 @@ async def test_healthz_and_metrics_are_public(tmp_path_dir):
         await app_obj.stop()
 
 
+async def test_reported_version_matches_package_metadata(tmp_path_dir):
+    from importlib.metadata import version
+
+    from smtp_switch import __version__
+
+    assert __version__ == version("smtp-switch") == "0.5.2"
+    app_obj, client = await _client(tmp_path_dir)
+    try:
+        await client.post("/api/login", json={"username": "tester", "password": "password123"})
+        settings = (await client.get("/settings")).text
+        providers = (await client.get("/providers")).text
+        assert f"SMTP-Switch {__version__}" in settings
+        assert f"/static/app.css?v={__version__}" in settings
+        assert f"/static/providers.js?v={__version__}" in providers
+    finally:
+        await client.aclose()
+        await app_obj.stop()
+
+
 async def test_account_crud_and_provider_toggle(tmp_path_dir):
     app_obj, client = await _client(tmp_path_dir)
     try:
