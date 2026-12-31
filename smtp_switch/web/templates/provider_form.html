@@ -81,6 +81,10 @@
       <label id="tracking-toggle"><input name="track_delivery" type="checkbox"> Receive provider delivery updates</label>
       <p id="tracking-note"></p>
       <div id="webhook-settings" hidden>
+        <div id="mailersend-validation" hidden>
+          <strong id="validation-status"></strong><br>
+          <small id="last-validation"></small>
+        </div>
         <small id="last-received"></small><br>
         <small id="last-webhook"></small>
         <label>Webhook URL<input name="webhook_url" readonly></label>

@@ -263,6 +263,24 @@ def provider_event(adapter: str, payload: dict) -> tuple[str, str, str | None, s
     """Return status, external id, recipient, and detail. None if the body is not an event."""
     if webhook_test(adapter, payload):
         return None
+    if adapter == "mailersend":
+        data = payload.get("data")
+        if not isinstance(data, dict):
+            return None
+        status = {
+            "activity.sent": "awaiting update", "activity.delivered": "delivered",
+            "activity.deferred": "deferred", "activity.hard_bounced": "hard bounce",
+            "activity.soft_bounced": "soft bounce", "activity.spam_complaint": "complaint",
+            "activity.suppressed": "blocked", "activity.opened": "viewed",
+            "activity.opened_unique": "viewed", "activity.clicked": "clicked",
+            "activity.clicked_unique": "clicked",
+        }.get(str(payload.get("type", "")))
+        mid, address = data.get("message_id"), _address(data.get("recipient"))
+        if not status or not isinstance(mid, str) or not mid or not address:
+            return None
+        meta = data.get("meta")
+        reason = meta.get("bounce_reason") if isinstance(meta, dict) else None
+        return status, mid, address, str(reason or "")[:240] or None
     if adapter == "brevo":
         status = {
             "delivered": "delivered", "deferred": "deferred", "softbounce": "soft bounce",

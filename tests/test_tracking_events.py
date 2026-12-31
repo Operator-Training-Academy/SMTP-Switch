@@ -58,8 +58,8 @@ def test_maileroo_events_and_pending_tracking_mode():
 
 
 @pytest.mark.asyncio
-async def test_pending_mailersend_webhook_records_nothing(dashboard):
-    node, client = dashboard
+async def test_mailersend_url_validation_before_and_after_registration(dashboard):
+    _, client = dashboard
     form = {"name": "sender", "smtp": {"host": "smtp.mailersend.net"}, "tracking": "auto"}
     assert (await client.post("/api/providers", json=form)).status_code == 201
     detail = (await client.get("/api/providers/sender")).json()
@@ -67,10 +67,23 @@ async def test_pending_mailersend_webhook_records_nothing(dashboard):
     assert detail["webhook_id"] and not detail["tracking_ready"]
     assert "Webhook pending secret" in (await client.get("/providers")).text
     path = f"/webhooks/sender/{detail['webhook_id']}"
-    ping = {"type": "webhook.test", "message": "This is a ping test message"}
-    pending = await client.post(path, json=ping)
-    assert pending.status_code == 200 and pending.json()["pending_secret"] is True
+    ping = {"type": "webhook.test", "message": "This is a ping test message",
+            "created_at": "2026-03-27T07:24:20.577080Z"}
+    test_key = "test_Am3L1GuOIc4blLUuHqAPxxwkZaJyEk8G"
+    delivery = {"type": "activity.delivered", "data": {"message_id": "id"}}
+
+    async def signed(payload, key):
+        raw = json.dumps(payload, indent=2).encode()
+        signature = hmac.digest(key.encode(), raw, "sha256").hex()
+        return await client.post(path, content=raw, headers={"Signature": signature})
+
+    assert (await client.post(path, json=ping)).status_code == 401
+    assert (await signed(ping, "wrong")).status_code == 401
+    assert (await signed(delivery, test_key)).status_code == 401
+    assert (await client.get("/api/providers/sender")).json()["last_webhook_validation"] is None
+    assert (await signed(ping, test_key)).status_code == 200
     saved = (await client.get("/api/providers/sender")).json()
+    assert saved["last_webhook_validation"] and not saved["tracking_ready"]
     assert saved["last_webhook_received"] is None and saved["last_webhook"] is None
     assert (await client.post("/webhooks/sender/wrong-id", json=ping)).status_code == 404
 
@@ -78,14 +91,11 @@ async def test_pending_mailersend_webhook_records_nothing(dashboard):
     form.update(saved, webhook_secret=secret, keep_credentials=True)
     assert (await client.put("/api/providers/sender", json=form)).status_code == 200
     assert (await client.post(path, json=ping)).status_code == 401
-    body = b'{"type":"webhook.test","message":"This is a ping test message"}'
-    signature = hmac.digest(secret.encode(), body, "sha256").hex()
-    accepted = await client.post(path, content=body, headers={
-        "Signature": signature, "Content-Type": "application/json",
-    })
-    assert accepted.status_code == 200 and accepted.json() == {"ok": True, "matched": False}
+    assert (await signed(ping, test_key)).status_code == 200
+    assert (await signed(delivery, test_key)).status_code == 401
+    assert (await client.get("/api/providers/sender")).json()["last_webhook_received"] is None
+    assert (await signed(delivery, secret)).status_code == 200
     assert (await client.get("/api/providers/sender")).json()["last_webhook_received"]
-    node.ctx.registry.get("sender")
 
 
 @pytest.mark.asyncio

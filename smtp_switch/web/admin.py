@@ -21,6 +21,7 @@ from smtp_switch.security import hash_password
 from smtp_switch.tracking import POLL_URLS, WEBHOOK_AUTH, tracking_adapter
 from smtp_switch.web.api import LoginBody, login
 from smtp_switch.web.security import require_user
+from smtp_switch.web.webhooks import MAILERSEND_TEST_KEY
 
 router = APIRouter()
 
@@ -151,6 +152,8 @@ def lock_discovered(cfg: ProviderConfig, old: ProviderConfig | None) -> Provider
 def ensure_tracking(cfg: ProviderConfig, old: ProviderConfig | None) -> ProviderConfig:
     adapter = tracking_adapter(cfg)
     cfg.tracking_adapter = adapter
+    if adapter == "mailersend" and cfg.webhook_secret == MAILERSEND_TEST_KEY:
+        raise HTTPException(422, "Use the individual MailerSend signing secret or leave blank")
     if not adapter or adapter not in WEBHOOK_AUTH:
         if cfg.tracking == "auto" and not (cfg.api and adapter in POLL_URLS):
             raise HTTPException(422, "Tracking unavailable for this provider and transport")
@@ -261,6 +264,9 @@ async def detail(request: Request, name: str, user: str = Depends(require_user))
         async with session_scope() as db:
             receipt = await db.get(Preference, f"webhook:{name}:{cfg.webhook_id}")
             data["last_webhook_received"] = receipt.value["received"] if receipt else None
+            if data["tracking_adapter"] == "mailersend":
+                ping = await db.get(Preference, f"validation:{name}:{cfg.webhook_id}")
+                data["last_webhook_validation"] = ping.value["received"] if ping else None
             data["last_webhook"] = await db.scalar(select(func.max(DeliveryEvent.created_at)).where(
                 DeliveryEvent.source == name, DeliveryEvent.external_id.is_not(None)))
     data["enabled"] = reg.is_enabled(name)

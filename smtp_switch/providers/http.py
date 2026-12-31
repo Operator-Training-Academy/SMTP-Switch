@@ -517,7 +517,7 @@ def _remote_id(adapter: str, data: dict, response_headers: dict[str, str],
             return entries[0].get("id") if status in {"queued", "scheduled"} else None
         return None
     if adapter == "mailersend":
-        return response_headers.get("x-message-id")
+        return next((v for k, v in response_headers.items() if k.lower() == "x-message-id"), None)
     if adapter == "postmark":
         return data.get("MessageID") if data.get("ErrorCode") == 0 else None
     if adapter == "emaillabs":

@@ -137,7 +137,7 @@ async def test_reported_version_matches_package_metadata(tmp_path_dir):
 
     from smtp_switch import __version__
 
-    assert __version__ == version("smtp-switch") == "0.5.2"
+    assert __version__ == version("smtp-switch") == "0.5.3"
     app_obj, client = await _client(tmp_path_dir)
     try:
         await client.post("/api/login", json={"username": "tester", "password": "password123"})

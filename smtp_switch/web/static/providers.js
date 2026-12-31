@@ -116,8 +116,8 @@ const webhookGuides = {
     'Postmark → Server → Message Stream → Webhooks. Enter the Basic credentials and test the saved SMTP-Switch endpoint. Expect HTTP 200.'],
   mailtrap: ['https://docs.mailtrap.io/general/webhooks#webhook-signature-verification',
     'Mailtrap → Webhooks → Email Live Sending. Choose JSON, the sending stream and domain. Copy the signing secret from the webhook details.'],
-  mailersend: ['https://developers.mailersend.com/guides/setting-up-webhooks',
-    'MailerSend → Email → Domains → Manage → Webhooks. Add the URL, choose activity events and paste the webhook signing secret here.'],
+  mailersend: ['https://developers.mailersend.com/api/v1/account/webhooks#url-validation',
+    'Save tracking here first. In MailerSend → Email → Domains → Manage → Webhooks, add the public HTTPS URL, select activity events and save. MailerSend tests the URL automatically. Reopen this editor, paste the individual Signing Secret from MailerSend and save again.'],
   ahasend: ['https://ahasend.com/docs/api-reference/webhooks/security',
     'AhaSend → Webhooks → Add Webhook. Subscribe to transactional events. Paste the complete secret including aha-whsec-. Forward webhook-id and webhook-timestamp with the signature.'],
   resend: ['https://resend.com/docs/webhooks/verify-webhooks-requests',
@@ -151,6 +151,7 @@ function renderTracking() {
   fields.webhook_secret.required = active && !storedWebhookSecret && !signedPending;
   fields.webhook_secret.disabled = !active;
   if (!active) return;
+  editor.querySelector('#mailersend-validation').hidden = adapter !== 'mailersend';
   const [method, header] = spec.webhook;
   const signed = method === 'signature';
   const basic = method === 'basic';
@@ -167,7 +168,11 @@ function renderTracking() {
     ? (adapter === 'mailgun' ? 'Signature field in JSON' : 'Signature header (set automatically)') : 'Header name';
   editor.querySelector('#hook-value-label').textContent = signed ? 'Signing secret from provider'
     : basic ? 'Basic password' : bearer ? 'Token (without Bearer)' : 'Header value (webhook secret)';
-  editor.querySelector('#hook-hint').textContent = signed
+  if (adapter === 'mailersend') {
+    editor.querySelector('#hook-hint').textContent = storedWebhookSecret
+      ? 'Leave blank to keep your stored MailerSend signing secret. URL tests use a separate key automatically.'
+      : 'Save with the secret blank to register the URL. Paste the individual MailerSend signing secret after registration to receive live events.';
+  } else editor.querySelector('#hook-hint').textContent = signed
     ? (storedWebhookSecret
       ? 'Paste the provider-issued secret here. The provider generates a new signature for each request.'
       : 'Save tracking to create the webhook URL. Until the signing secret is pasted, the endpoint answers success and records nothing.')
@@ -423,6 +428,8 @@ async function openProvider(name) {
   fields.webhook_id.value = fields.webhook_secret.value = '';
   editor.querySelector('#last-webhook').textContent = '';
   editor.querySelector('#last-received').textContent = '';
+  editor.querySelector('#validation-status').textContent = 'Save provider to start validation';
+  editor.querySelector('#last-validation').textContent = '';
   editor.querySelector('#hook-guide').open = false;
   hint.textContent = result.textContent = '';
   editor.querySelector('#editor-title').textContent = name ? 'Edit provider' : 'Add provider';
@@ -442,6 +449,13 @@ async function openProvider(name) {
       fields.track_delivery.checked = p.tracking === 'auto';
       fields.webhook_id.value = p.webhook_id || '';
       storedWebhookSecret = p.tracking_ready;
+      if (fields.adapter.value === 'mailersend' && p.webhook_id) {
+        editor.querySelector('#validation-status').textContent = storedWebhookSecret
+          ? 'Signing secret stored' : p.last_webhook_validation
+            ? 'URL test received · awaiting signing secret' : 'Awaiting URL validation';
+        editor.querySelector('#last-validation').textContent = 'Last URL validation: ' +
+          (p.last_webhook_validation ? p.last_webhook_validation.replace('T', ' ') + ' UTC' : 'None recorded');
+      }
       editor.querySelector('#last-received').textContent = 'Last webhook received: ' +
         (p.last_webhook_received ? p.last_webhook_received.replace('T', ' ') + ' UTC' : 'None recorded');
       editor.querySelector('#last-webhook').textContent = 'Last matched webhook: ' +

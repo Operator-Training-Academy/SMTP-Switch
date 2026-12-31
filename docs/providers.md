@@ -53,15 +53,21 @@ updating the other end of the connection.
 
 Signed providers can save tracking before the signing secret exists. SMTP-Switch
 then generates the webhook URL and leaves the secret unset. The dashboard shows
-**Webhook pending secret**. While the secret is missing, the matching callback
+**Webhook pending secret**. Except for MailerSend, while the secret is missing the callback
 URL answers `200 {"ok": true, "pending_secret": true}` and records nothing.
 After the provider-issued secret is pasted, signature checks apply as usual.
 
-For **MailerSend**, save tracking first so the webhook URL exists. Create the
-webhook in MailerSend with that URL; MailerSend only stores a webhook after the
-URL returns 2xx, and it issues the signing secret only after the webhook exists.
-Paste that secret into SMTP-Switch. Later callbacks are verified with the
-`Signature` header.
+For **MailerSend**, follow this order:
+
+1. Enable tracking in SMTP-Switch and save with the signing secret blank.
+2. Copy the public HTTPS URL to **MailerSend → Email → Domains → Manage → Webhooks**.
+   Select activity events and save. MailerSend sends a signed
+   [URL validation request](https://developers.mailersend.com/api/v1/account/webhooks#url-validation).
+3. Reopen the provider editor. **Last URL validation** records a signed `webhook.test`
+   ping, including when you edit an existing webhook. It does not confirm delivery.
+4. Paste MailerSend's individual **Signing Secret** into SMTP-Switch and save again.
+   Live events require that secret. MailerSend sets `Signature` automatically.
+   SMTP-Switch matches `data.message_id` to the SMTP queue ID or API message ID.
 
 For **Maileroo** (`smtp.maileroo.com`), check **Receive provider delivery updates**.
 Save tracking, copy the webhook URL, then in Maileroo open **Events** and add that

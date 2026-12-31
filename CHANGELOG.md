@@ -5,6 +5,14 @@ All notable changes to this project are documented here. The format is based on
 follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reaches a
 tagged release.
 
+## 0.5.3 — unreleased
+
+### Fixed
+
+- MailerSend URL validation uses its documented test key during registration and
+  updates. The editor shows the last URL test separately from delivery callbacks.
+  Live events require the individual signing secret and match `data.message_id`.
+
 ## 0.5.2 — 2026-12-30
 
 ### Added

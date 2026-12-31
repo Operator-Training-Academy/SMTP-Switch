@@ -23,6 +23,18 @@ from smtp_switch.util import utcnow
 
 router = APIRouter()
 
+# Public URL-validation key, never a credential for activity events.
+# https://developers.mailersend.com/api/v1/account/webhooks#url-validation
+MAILERSEND_TEST_KEY = "test_Am3L1GuOIc4blLUuHqAPxxwkZaJyEk8G"
+
+
+async def _receipt(key: str) -> None:
+    async with session_scope() as db:
+        insert = sqlite_insert if db.get_bind().dialect.name == "sqlite" else pg_insert
+        value = {"received": utcnow().isoformat(timespec="seconds")}
+        stmt = insert(Preference).values(key=key, value=value)
+        await db.execute(stmt.on_conflict_do_update(index_elements=["key"], set_={"value": value}))
+
 
 @router.post("/webhooks/{name}/{endpoint_id}")
 async def receive(request: Request, name: str, endpoint_id: str):
@@ -31,7 +43,7 @@ async def receive(request: Request, name: str, endpoint_id: str):
     if (not cfg or cfg.tracking == "off" or cfg.webhook_id != endpoint_id
             or not adapter or adapter not in WEBHOOK_PROVIDERS):
         raise HTTPException(404, "Unknown webhook")
-    if not cfg.webhook_secret:
+    if not cfg.webhook_secret and adapter != "mailersend":
         # Creation pings from signature providers arrive before the secret exists.
         if WEBHOOK_AUTH.get(adapter, ("",))[0] != "signature":
             raise HTTPException(404, "Unknown webhook")
@@ -42,12 +54,20 @@ async def receive(request: Request, name: str, endpoint_id: str):
             raise HTTPException(413, "Webhook payload is too large")
         body += chunk
     headers = dict(request.headers)
-    if not verify_signature(adapter, cfg.webhook_secret, body, headers):
-        raise HTTPException(401, "Webhook authentication failed")
     try:
         payload = json.loads(body)
     except (ValueError, RecursionError):
         raise HTTPException(422, "Expected a JSON webhook") from None
+    if (adapter == "mailersend" and isinstance(payload, dict)
+            and payload.get("type") == "webhook.test"):
+        if not verify_signature(adapter, MAILERSEND_TEST_KEY, body, headers):
+            raise HTTPException(401, "Invalid MailerSend validation signature")
+        await _receipt(f"validation:{name}:{endpoint_id}")
+        return {"ok": True, "validated": True}
+    if (not cfg.webhook_secret
+            or (adapter == "mailersend" and cfg.webhook_secret == MAILERSEND_TEST_KEY)
+            or not verify_signature(adapter, cfg.webhook_secret, body, headers)):
+        raise HTTPException(401, "Webhook authentication failed")
     if isinstance(payload, dict):
         events = payload.get("events", [payload]) if adapter == "mailtrap" else [payload]
     elif adapter == "mailjet" and isinstance(payload, list):
@@ -58,11 +78,7 @@ async def receive(request: Request, name: str, endpoint_id: str):
         raise HTTPException(422, "Expected JSON events")
 
     # A provider's test callback may be authenticated but have no message identifier.
-    async with session_scope() as db:
-        insert = sqlite_insert if db.get_bind().dialect.name == "sqlite" else pg_insert
-        value = {"received": utcnow().isoformat(timespec="seconds")}
-        stmt = insert(Preference).values(key=f"webhook:{name}:{endpoint_id}", value=value)
-        await db.execute(stmt.on_conflict_do_update(index_elements=["key"], set_={"value": value}))
+    await _receipt(f"webhook:{name}:{endpoint_id}")
 
     recognized = matched = False
     for event in events:

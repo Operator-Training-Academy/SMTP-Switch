@@ -1,6 +1,8 @@
 """Exercise real SMTP ingress through local HTTP endpoints and SMTP fallback."""
 
 import base64
+import hmac
+import json
 from uuid import UUID, uuid4
 
 import httpx
@@ -128,6 +130,28 @@ async def test_shared_quota_and_handoff(gateway, response, expected):
         assert (await client.post(f"/api/messages/{mid}/requeue")).status_code == 409
         assert (await client.post(f"/api/messages/{mid}/resolve/sent")).status_code == 200
         await _wait_status(mid, MessageStatus.SENT)
+
+
+async def test_mailersend_activity_matches_smtp_queue_id(gateway):
+    ctx, sink, client, _, _ = gateway
+    form = provider("sender", sink.port, priority=1).model_dump()
+    secret = "individual-signing-secret"
+    form.update(tracking="auto", tracking_adapter="mailersend", webhook_id="callback",
+                webhook_secret=secret)
+    assert (await client.post("/api/providers", json=form)).status_code == 201
+    await _send(ctx.ingress.port)
+    mid = await _only_message_id()
+    await _wait_status(mid, "sent")
+    path = "/webhooks/sender/callback"
+    data = {"id": "activity-id", "message_id": "fake", "email_id": "email-id", "recipient": TO}
+    for event, expected in [("delivered", "delivered"), ("hard_bounced", "hard bounce")]:
+        raw = json.dumps({"type": f"activity.{event}", "data": data}).encode()
+        signature = hmac.digest(secret.encode(), raw, "sha256").hex()
+        reply = await client.post(path, content=raw, headers={"Signature": signature})
+        assert reply.status_code == 200 and reply.json() == {"ok": True}
+        message, attempts = await get_message(mid)
+        assert message.status == "sent" and message.provider_status == expected
+        assert len(attempts) == sink.count == 1
 
 
 async def test_brevo_smtp_webhook_only_matches_unique_accepted_mail(gateway):
@@ -382,7 +406,7 @@ async def test_sendpulse_uses_oauth_token(monkeypatch):
         ("mailtrap", {"success": True, "message_ids": ["mailtrap-1"]}, {}, "sent"),
         ("sendpulse", {"result": True, "data": {"id": "sendpulse-1"}}, {}, "sent"),
         ("postmark", {"ErrorCode": 0, "MessageID": "postmark-1"}, {}, "sent"),
-        ("mailersend", {}, {"x-message-id": "mailersend-1"}, "sent"),
+        ("mailersend", {}, {"X-Message-Id": "mailersend-1"}, "sent"),
         ("mailjet", {"Messages": [{"Status": "error"}]}, {}, "rejected"),
         ("sendpulse", {"result": False}, {}, "rejected"),
         ("ahasend", {"data": [{"id": "aha-1", "status": "queued"}]}, {}, "sent"),
